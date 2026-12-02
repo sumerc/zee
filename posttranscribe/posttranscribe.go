@@ -1,8 +1,9 @@
 // Package posttranscribe rewrites a finished transcript with an LLM before it
 // is pasted: grammar and vocabulary fixes plus a change of tone. A profile is a
 // named system prompt from config.json, a template over Vars; the package owns
-// the default profiles, the templates, and the model call: Groq chat
-// completions (OpenAI-compatible), or a local GGUF model run in-process.
+// the default profiles, the templates, and the model call: Groq or OpenAI chat
+// completions, a local GGUF model run in-process, or a program the user names
+// in config.json (the "command" provider).
 package posttranscribe
 
 import (
@@ -29,9 +30,10 @@ import (
 // Providers, config.json's post_transcribe.provider. A cloud provider's name
 // is also its credentials.json key, the same key its transcription uses.
 const (
-	ProviderGroq   = "groq"
-	ProviderOpenAI = "openai"
-	ProviderLocal  = "local"
+	ProviderGroq    = "groq"
+	ProviderOpenAI  = "openai"
+	ProviderLocal   = "local"
+	ProviderCommand = "command"
 )
 
 // DefaultModel and DefaultLocalModel are what Groq and local run when
@@ -49,24 +51,30 @@ const timeout = 5 * time.Second
 //go:embed defaults.json
 var defaultsJSON []byte
 
-// Defaults are the profiles zee writes into config.json the first time it has
-// none (see Normalize). From then on config.json is the only source: an edit
-// there is what runs.
-func Defaults() map[string]config.Profile {
-	var d map[string]config.Profile
+// embedded parses defaults.json: the profiles and commands zee writes into
+// config.json the first time it has none (see Normalize). From then on
+// config.json is the only source: an edit there is what runs.
+func embedded() config.PostTranscribe {
+	var d config.PostTranscribe
 	if err := json.Unmarshal(defaultsJSON, &d); err != nil {
 		panic("posttranscribe: defaults.json: " + err.Error()) // embedded, so a build bug
 	}
 	return d
 }
 
+// Defaults are the default profiles.
+func Defaults() map[string]config.Profile { return embedded().Profiles }
+
+// DefaultCommands are the default commands.
+func DefaultCommands() map[string]config.Command { return embedded().Commands }
+
 // Vars are the variables a profile prompt can use, as {{.Name}} in Go's
 // text/template syntax ({{if .Hints}}…{{end}} to leave a part out when empty).
 // docs/reference.md lists them; TestVarsDocumented keeps that list complete.
 type Vars struct {
 	// Language is the transcript's language in English ("Turkish"); "" when
-	// unknown, and always "" for the cloud providers, whose models were
-	// measured (Groq) without it.
+	// unknown, and always "" for the cloud providers and commands, whose
+	// models were measured (Groq) without it.
 	Language string
 	// Hints is the vocabulary from hints.txt, comma-separated; "" when none.
 	Hints string
@@ -97,12 +105,16 @@ func render(name, prompt string, v Vars) (string, error) {
 	return "", fmt.Errorf("profile %q prompt: %v (variables: %s)", name, err, varNames())
 }
 
-// Normalize returns c with its profiles in their current form: the defaults
-// when config.json has no profiles block, and the earlier prompts/colors maps
-// folded in. changed is true when the caller should save it.
+// Normalize returns c with its profiles in their current form: the default
+// profiles and commands when config.json has no block for them, and the
+// earlier prompts/colors maps folded in. changed is true when the caller
+// should save it.
 func Normalize(c config.PostTranscribe) (config.PostTranscribe, bool) {
-	if c.Profiles != nil && c.Prompts == nil && c.Colors == nil {
+	if c.Profiles != nil && c.Commands != nil && c.Prompts == nil && c.Colors == nil {
 		return c, false
+	}
+	if c.Commands == nil {
+		c.Commands = DefaultCommands()
 	}
 	if c.Profiles == nil {
 		c.Profiles = Defaults()
@@ -134,8 +146,36 @@ func Normalize(c config.PostTranscribe) (config.PostTranscribe, bool) {
 // Describe is profile name's one-line summary, for menus; "" when it has none.
 func Describe(c config.PostTranscribe, name string) string { return c.Profiles[name].Description }
 
-// Profiles lists every profile c can select, sorted.
-func Profiles(c config.PostTranscribe) []string { return slices.Sorted(maps.Keys(c.Profiles)) }
+// Profiles lists every profile c can select, sorted. A profile named Auto
+// is left out: that name means Auto mode.
+func Profiles(c config.PostTranscribe) []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(c.Profiles)), func(n string) bool { return n == Auto })
+}
+
+// Auto is the Active value that picks the profile per recording, by the app
+// it is dictated into (see ForApp). No profile can have this name.
+const Auto = "auto"
+
+// ForApp returns c with Auto replaced by the profile for the app named name
+// with bundle ID bundleID: the first profile, by name, with an Applications
+// word found in either, ignoring case; "" (off) when none has one. Any other
+// Active is returned as it is.
+func ForApp(c config.PostTranscribe, name, bundleID string) config.PostTranscribe {
+	if c.Active != Auto {
+		return c
+	}
+	hay := strings.ToLower(name + " " + bundleID)
+	c.Active = ""
+	for _, n := range Profiles(c) {
+		if slices.ContainsFunc(c.Profiles[n].Applications, func(w string) bool {
+			return w != "" && strings.Contains(hay, strings.ToLower(w))
+		}) {
+			c.Active = n
+			break
+		}
+	}
+	return c
+}
 
 // profile is the active profile of c.
 func profile(c config.PostTranscribe) (config.Profile, error) {
@@ -147,9 +187,9 @@ func profile(c config.PostTranscribe) (config.Profile, error) {
 
 // Resolve returns c as it runs: an Active that names no profile (a typo in
 // config.json) is cleared, so it acts as None instead of failing every
-// recording. ok is false when Active was cleared.
+// recording; Auto is kept. ok is false when Active was cleared.
 func Resolve(c config.PostTranscribe) (r config.PostTranscribe, ok bool) {
-	if _, err := profile(c); c.Active != "" && err != nil {
+	if _, err := profile(c); c.Active != "" && c.Active != Auto && err != nil {
 		c.Active = ""
 		return c, false
 	}
@@ -171,7 +211,7 @@ var (
 // KeyMissing reports whether provider needs an API key that
 // credentials.json lacks.
 func KeyMissing(provider string) bool {
-	return provider != ProviderLocal && !config.HasAPIKey(provider)
+	return provider != ProviderLocal && provider != ProviderCommand && !config.HasAPIKey(provider)
 }
 
 // Choice is a provider and model the rewrite can run on: Group is its menu
@@ -180,11 +220,12 @@ type Choice struct{ Provider, Model, Group, Label string }
 
 // providerGroups are the menu headings, as the transcription Model menu
 // names the same providers.
-var providerGroups = map[string]string{ProviderLocal: "Local", ProviderGroq: "Groq", ProviderOpenAI: "OpenAI"}
+var providerGroups = map[string]string{ProviderLocal: "Local", ProviderGroq: "Groq", ProviderOpenAI: "OpenAI", ProviderCommand: "Command"}
 
 // Choices lists the providers and models the tray offers: the local LLMs
-// where this build runs them, then the Groq models, then c's own provider and
-// model when config.json names one that is none of these.
+// where this build runs them, then the Groq and OpenAI models, then c's
+// commands, then c's own provider and model when config.json names one that
+// is none of these.
 func Choices(c config.PostTranscribe) []Choice {
 	var cs []Choice
 	if LocalAvailable() {
@@ -200,6 +241,9 @@ func Choices(c config.PostTranscribe) []Choice {
 	for _, m := range OpenAIModels {
 		cs = append(cs, Choice{ProviderOpenAI, m, "OpenAI", m})
 	}
+	for _, name := range commandNames(c) {
+		cs = append(cs, Choice{ProviderCommand, name, "Command", name})
+	}
 	p, m := Provider(c), Model(c)
 	if !slices.ContainsFunc(cs, func(x Choice) bool { return x.Provider == p && x.Model == m }) {
 		cs = append(cs, Choice{p, m, cmp.Or(providerGroups[p], p), m})
@@ -211,7 +255,8 @@ func Choices(c config.PostTranscribe) []Choice {
 	return cs
 }
 
-// groupRank orders the menu: Local first, then Groq, OpenAI, anything else.
+// groupRank orders the menu: Local first, then Groq, OpenAI, Command,
+// anything else.
 func groupRank(g string) int {
 	switch g {
 	case "Local":
@@ -220,8 +265,10 @@ func groupRank(g string) int {
 		return 1
 	case "OpenAI":
 		return 2
+	case "Command":
+		return 3
 	}
-	return 3
+	return 4
 }
 
 // Model is the model c runs on.
@@ -231,16 +278,23 @@ func Model(c config.PostTranscribe) string {
 		return cmp.Or(c.Model, DefaultLocalModel)
 	case ProviderOpenAI:
 		return cmp.Or(c.Model, OpenAIModels[0])
+	case ProviderCommand:
+		if names := commandNames(c); c.Model == "" && len(names) > 0 {
+			return names[0]
+		}
+		return c.Model
 	}
 	return cmp.Or(c.Model, DefaultModel)
 }
 
 // local resolves c's provider: isLocal and the model to load for "local",
-// false for Groq, an error when the provider is unknown or the model is not
-// one it runs.
+// false for the cloud providers and commands, an error when the provider is
+// unknown or the model is not one it runs.
 func local(c config.PostTranscribe) (m localmodel.Model, isLocal bool, err error) {
 	m, known := localEntry(Model(c))
 	switch Provider(c) {
+	case ProviderCommand:
+		return m, false, nil
 	case ProviderLocal:
 		if !known {
 			return m, false, fmt.Errorf("%q is not a local model (have: %s)", Model(c), strings.Join(localIDs(), ", "))
@@ -252,7 +306,7 @@ func local(c config.PostTranscribe) (m localmodel.Model, isLocal bool, err error
 		}
 		return m, false, nil
 	}
-	return m, false, fmt.Errorf("unknown post_transcribe provider %q (want %q, %q or %q)", c.Provider, ProviderGroq, ProviderOpenAI, ProviderLocal)
+	return m, false, fmt.Errorf("unknown post_transcribe provider %q (want %q, %q, %q or %q)", c.Provider, ProviderGroq, ProviderOpenAI, ProviderLocal, ProviderCommand)
 }
 
 // maxErrBody is how many runes of an HTTP error body the returned error keeps.
@@ -297,11 +351,12 @@ func client(provider string) (*transcriber.TracedClient, bool) {
 
 // Warm prepares c's model ahead of the request; call it when recording starts
 // so the rewrite does not pay for it. For Groq it opens the TLS connection;
-// a local model is loaded, which blocks until it is resident.
+// a local model is loaded, which blocks until it is resident. A command has
+// nothing to warm: it starts per rewrite.
 func Warm(c config.PostTranscribe) {
 	m, isLocal, err := local(c)
-	if err != nil {
-		return // Rewrite reports it
+	if err != nil || Provider(c) == ProviderCommand {
+		return // Rewrite reports an error
 	}
 	if isLocal {
 		loadLocal(m) // an error comes back again from Rewrite
@@ -375,6 +430,13 @@ func Rewrite(c config.PostTranscribe, hints, lang, text string) (string, error) 
 		return completeLocal(m, system, text)
 	}
 	provider := Provider(c)
+	if provider == ProviderCommand {
+		cmd, err := command(c)
+		if err != nil {
+			return "", err
+		}
+		return completeCommand(Model(c), cmd, system, text)
+	}
 	apiKey := config.APIKey(provider)
 	if apiKey == "" {
 		return "", fmt.Errorf("no %s API key in credentials.json", provider)

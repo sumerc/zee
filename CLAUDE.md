@@ -101,13 +101,14 @@ Option+Space keydown → record audio → encode (mode-based) → API call → c
 - `clipboard/` - platform-specific clipboard and paste operations (Cmd+V / Ctrl+V)
 - `audio/` - platform-specific audio I/O: capture (malgo on macOS, PulseAudio on Linux) and feedback-tone playback (`PlayStart/PlayEnd/...`); on macOS playback goes through AVAudioPlayer (fire-and-forget, in-memory WAV, no app-managed device), capture through one malgo context + a private device-lifecycle lock. Also owns the PCM format converters used across packages: `WAVToPCM` / `PCMToWAV` / `PCMToF32` (S16LE → the −1..1 float32 the local engine consumes)
 - `setup/` - interactive setup wizard (`zee setup`) and health check (`zee doctor`): providers + API keys, device, TCC permissions, hotkey capture + fire test, live mic/provider verification; absorbed the former `doctor/`
+- `focus/` - the frontmost app (name + bundle ID, `NSWorkspace.frontmostApplication`, no permission); Auto post-transcribe picks a profile by it
 - `permissions/` - macOS TCC prompting (Microphone via AVFoundation, Accessibility via `AXIsProcessTrustedWithOptions`)
 - `internal/mp3/` - vendored shine-mp3 encoder (with mono fix)
 - `device.go` - microphone picker with arrow-key navigation
 - `vad.go` - voice activity detection using WebRTC VAD with debounced speech confirmation
 - `silence.go` - silence monitoring with warnings, repeat beeps, and auto-close (toggle mode)
 - `config/` - persistent settings (`config.json`) and vocabulary hints (`hints.txt`)
-- `posttranscribe/` - optional LLM rewrite of the transcript before paste (Groq chat completions, or a local GGUF via `internal/llama`); profiles are full prompt templates in `config.json`'s `post_transcribe.profiles`, seeded once from the embedded `defaults.json`
+- `posttranscribe/` - optional LLM rewrite of the transcript before paste (Groq or OpenAI chat completions, a local GGUF via `internal/llama`, or a user-defined command from `config.json`'s `post_transcribe.commands`: transcript on stdin, rewrite on stdout); profiles are full prompt templates in `config.json`'s `post_transcribe.profiles`, seeded once from the embedded `defaults.json`
 - `log.go` - diagnostic logging and panic capture to `diagnostics_log.txt`
 
 ## Design Philosophy

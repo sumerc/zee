@@ -18,9 +18,10 @@ import (
 type State int
 
 const (
-	Recording    State = iota // capturing; bars follow the mic
-	Silent                    // capturing, but nothing heard for a while
-	Transcribing              // audio sent, waiting for text
+	Recording        State = iota // capturing; bars follow the mic
+	Silent                        // capturing, but nothing heard for a while
+	Transcribing                  // audio sent, waiting for text
+	PostTranscribing              // text back, the post-transcribe profile runs on it
 )
 
 func (s State) label() string {
@@ -29,6 +30,8 @@ func (s State) label() string {
 		return "Are you talking?"
 	case Transcribing:
 		return "Transcribing…"
+	case PostTranscribing:
+		return "Post-transcribing…"
 	default:
 		return "Recording"
 	}
@@ -41,6 +44,8 @@ func (s State) accent() (r, g, b float64) {
 		return 1.00, 0.62, 0.04 // amber
 	case Transcribing:
 		return 0.04, 0.52, 1.00 // blue
+	case PostTranscribing:
+		return 0.22, 1.00, 0.08 // neon green
 	default:
 		return 1.00, 0.27, 0.23 // red
 	}
@@ -66,7 +71,7 @@ func Hide() { hide() }
 // does not once the mic is closed: there is no more audio to draw, and a row
 // of flat bars only says the meter has stopped. The panel drops the row and
 // shrinks to fit instead.
-func (s State) showsMeter() bool { return s != Transcribing }
+func (s State) showsMeter() bool { return s != Transcribing && s != PostTranscribing }
 
 // SetState swaps the label and the accent colour, and grows or shrinks the
 // panel to match what that state has to show.

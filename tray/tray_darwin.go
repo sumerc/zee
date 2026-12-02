@@ -4,6 +4,7 @@ package tray
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"sync"
 
@@ -41,11 +42,17 @@ var (
 	}
 	mCheckUpdate *systray.MenuItem
 
-	mPost *systray.MenuItem
+	// mPost is Settings → Post-Transcribe: Model, a divider, then Profiles,
+	// which holds the profile items.
+	mPost         *systray.MenuItem
+	mPostProfiles *systray.MenuItem
 	// postItems follow postEntries(): [0] is None. Items are only ever added
 	// (and hidden when unused), so a profile added via Reload Config appears
 	// without rebuilding the menu. Guarded by trayMu.
 	postItems []*systray.MenuItem
+	// postDividers[i] is the separator above postItems[i], made with it when
+	// that entry had Divider; shown only while it still has. Guarded by trayMu.
+	postDividers map[int]*systray.MenuItem
 	// postMenuMu serializes refreshPostMenu so two renders can't append the
 	// same new items. Never taken on the main thread: systray waits for the
 	// main thread on every change, so a click handler blocking on it while a
@@ -474,9 +481,9 @@ func onReady() {
 
 	// Last in the pipeline order Model → Language → Post-Transcribe.
 	mPost = mSettings.AddSubMenuItem("Post-Transcribe", "Rewrite each transcript with an LLM before it is pasted")
-	// Model first: systray only appends, and profiles added by Reload Config
-	// must land after it.
-	mPostModel = mPost.AddSubMenuItem("Model", "Where the rewrite runs: on this Mac or on Groq")
+	mPostModel = mPost.AddSubMenuItem("Model", "Where the rewrite runs: on this Mac, on Groq or OpenAI, or a command")
+	addSubmenuSeparator(mPost)
+	mPostProfiles = mPost.AddSubMenuItem("Profiles", "How the transcript is rewritten; None pastes it as spoken")
 	refreshPostModelMenu()
 	refreshPostMenu()
 
@@ -627,21 +634,31 @@ func refreshLanguageMenu() {
 	updateStatus()
 }
 
-// refreshPostMenu renders the Post-Transcribe submenu from postEntries(),
+// refreshPostMenu renders Post-Transcribe → Profiles from postEntries(),
 // adding items when the list grew and hiding the ones past its end. Off the
 // main thread only (menu build, Reload Config).
 func refreshPostMenu() {
-	if mPost == nil {
+	if mPostProfiles == nil {
 		return
 	}
 	postMenuMu.Lock()
 	defer postMenuMu.Unlock()
 	trayMu.Lock()
-	n, have := len(postEntries()), len(postItems)
+	entries, have := postEntries(), len(postItems)
 	trayMu.Unlock()
-	for i := have; i < n; i++ {
+	for i := have; i < len(entries); i++ {
 		idx := i
-		item := mPost.AddSubMenuItemCheckbox("", "", false)
+		if entries[i].Divider {
+			d := mPostProfiles.AddSubMenuItem("─────────", "")
+			d.Disable()
+			trayMu.Lock()
+			if postDividers == nil {
+				postDividers = map[int]*systray.MenuItem{}
+			}
+			postDividers[i] = d
+			trayMu.Unlock()
+		}
+		item := mPostProfiles.AddSubMenuItemCheckbox("", "", false)
 		item.Click(func() {
 			choosePost(idx)
 			renderPostChecks()
@@ -652,14 +669,21 @@ func refreshPostMenu() {
 	}
 
 	trayMu.Lock()
-	names, items := postEntries(), slices.Clone(postItems)
+	names, items, dividers := postEntries(), slices.Clone(postItems), maps.Clone(postDividers)
 	trayMu.Unlock()
+	for i, d := range dividers {
+		if i < len(names) && names[i].Divider {
+			d.Show()
+		} else {
+			d.Hide()
+		}
+	}
 	for i, item := range items {
 		if i >= len(names) {
 			item.Hide()
 			continue
 		}
-		title := cmp.Or(names[i].Name, "None")
+		title := cmp.Or(names[i].Label, names[i].Name, "None")
 		if names[i].Note != "" {
 			title += " — " + names[i].Note
 		}
@@ -752,7 +776,7 @@ func refreshPostModelMenu() {
 		}
 		title := g.name
 		if !anyUsable {
-			title += " (no API key)"
+			title += unusableNote(ms[i:j])
 			g.menu.Disable()
 		} else {
 			g.menu.Enable()

@@ -219,6 +219,20 @@ func Present(m Model) bool {
 	return err == nil && fi.Size() == m.SizeBytes
 }
 
+// removeStaleParts deletes the part files in dir of earlier downloads that
+// were killed (Ctrl-C, quit), so the deferred Remove never ran: of any model,
+// as one of an earlier model version would otherwise hold its space for good.
+// One written to within stallTimeout belongs to a download still running in
+// another zee process, and stays.
+func removeStaleParts(dir string) {
+	parts, _ := filepath.Glob(filepath.Join(dir, ".*.part"))
+	for _, f := range parts {
+		if fi, err := os.Stat(f); err == nil && time.Since(fi.ModTime()) > stallTimeout {
+			os.Remove(f)
+		}
+	}
+}
+
 // stallTimeout aborts a download when no bytes arrive for this long. A wedged
 // connection (lid closed mid-transfer, dropped Wi-Fi) must not block io.Copy
 // forever and leave the tray menu stuck at "downloading N%" until restart.
@@ -236,6 +250,7 @@ func Download(m Model, progress func(fraction float64)) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create models dir: %w", err)
 	}
+	removeStaleParts(dir) // before the space check: they hold space
 	if err := checkDiskSpace(dir, m.SizeBytes); err != nil {
 		return err
 	}

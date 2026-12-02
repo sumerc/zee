@@ -59,7 +59,7 @@ app):
 An optional LLM pass rewrites each transcript before it is pasted. It is off by
 default. Pick a profile from the tray (**Settings → Post-Transcribe**, **None**
 turns it off) and where it runs from **Post-Transcribe → Model** (Gemma 4 E2B
-on this Mac, Groq or OpenAI), or set both in `config.json` and **Reload
+on this Mac, Groq, OpenAI, or a command of yours), or set both in `config.json` and **Reload
 Config**; either way it applies from the next recording, with no restart. It
 works with any provider for the transcription itself.
 
@@ -77,19 +77,28 @@ works with any provider for the transcription itself.
 }
 ```
 
-- `active` — the profile to run; `""` (the default) turns it off.
-- `profiles` — every profile, by name. zee writes its default, `clean` (the
-  cleanup alone, tone untouched), here the first time, and from then on this is the only copy: edit a prompt, add a profile, or
+- `active` — the profile to run; `""` (the default) turns it off. `"auto"`
+  (**Profiles → Auto** in the tray) picks one per recording by the app you
+  dictate into: when the recording starts, zee reads the focused app's name
+  and bundle ID (`Claude`, `com.anthropic.claudefordesktop`) and runs the
+  first profile, by name, with an `applications` word found in either,
+  ignoring case. When none matches, the transcript is pasted as spoken. The
+  overlay tag shows the profile it picked.
+- `profiles` — every profile, by name. zee writes its defaults, `clean` (the
+  cleanup alone, tone untouched) and `polish` (also concise: repeats and
+  restarts dropped, sentences kept; not yet measured), here the first time, and from then on this is the only copy: edit a prompt, add a profile, or
   delete one, then **Reload Config**. Each profile has:
   - `prompt` (required) — the whole system prompt the model gets, a template
     with the variables below. The transcript itself is sent as the user turn.
   - `description` — the tray tooltip.
+  - `applications` — words that pick this profile in Auto mode, e.g.
+    `["claude", "slack"]`. A profile without them is never picked by Auto.
   - `color` — the profile's colour on the recording overlay, `"#RRGGBB"`. zee
     gives a profile without one a random colour from its palette the first
     time you use it, and saves it so it stays put.
 - `provider` — where the rewrite runs: `groq` (the default), `openai` — each
-  needs its key, the same one its transcription uses — or `local`, on this Mac
-  (Apple Silicon only, no key needed). The tray's Model menu sets `provider`
+  needs its key, the same one its transcription uses — `local`, on this Mac
+  (Apple Silicon only, no key needed), or `command` (below). The tray's Model menu sets `provider`
   and `model` together, laid out like the transcription Model menu: a provider
   without a key reads "(no API key)", and while the selected one has none the
   profiles are disabled the same way.
@@ -103,13 +112,48 @@ works with any provider for the transcription itself.
   provider is `local`) reads "download 2.4 GB" — a click downloads it, shows
   the progress there, and applies the pick when it ends. zee loads the model
   when a recording starts and keeps it in memory from then on. Its time grows with the length of the dictation, and it has no 5 s budget.
+  For `command`, the name of one of `commands`.
+- `commands` — programs the `command` provider can run, by name; each shows
+  under **Post-Transcribe → Model → Command**. zee writes its defaults,
+  `claude-haiku-5.5` (Claude Code's `claude -p` on Haiku 5.5, with your
+  Claude sign-in) and `codex-gpt-6.2-sol` (`codex exec` on GPT-6.2 Sol, with
+  your Codex sign-in), here the first time, as it does the profiles; one whose
+  CLI is not installed reads "not found". Add or change one here and
+  **Reload Config**.
+
+  ```json
+  "commands": {
+    "claude-haiku-5.5": {
+      "argv": ["claude", "-p", "--safe-mode", "--model", "claude-haiku-5-5", "--tools", "", "--strict-mcp-config",
+               "--no-session-persistence", "--system-prompt", "{{prompt}}"],
+      "timeout_s": 15
+    }
+  }
+  ```
+
+  - `argv` — the program and its arguments. No shell runs it. `{{prompt}}`
+    in an argument becomes the profile's rendered prompt; the transcript goes
+    to stdin, wrapped as for the other providers, and stdout is the rewrite.
+    The program is found in your `PATH` plus `~/.local/bin`,
+    `/opt/homebrew/bin` and `/usr/local/bin` (an app started from Finder has
+    only the system directories), or give its full path. A program that is not
+    found reads "not found" in the Model menu. It runs in the temp directory,
+    so an agent CLI does not read the files of the folder zee started in.
+  - `timeout_s` — how long the command may take; 30 when omitted. The
+    recorder waits for it: the next recording cannot start until it ends.
+
+  The command does whatever its arguments allow. For an agent CLI, turn its
+  tools off (`--tools ""` above), or the dictated text can make it act, and
+  keep your own agent setup out (`--safe-mode` above), or its instructions
+  join the prompt. `codex exec` has no flag for its global
+  `~/.codex/AGENTS.md`: the `codex-gpt-6.2-sol` default still sends it.
 
 Prompt variables, in Go template syntax — `{{.Name}}`, and
 `{{if .Name}}…{{end}}` to leave a part out when it is empty:
 
 | Variable | Value |
 |---|---|
-| `{{.Language}}` | The transcript's language in English, e.g. `Turkish`: the one you set, or with Auto-detect the one the transcription detected (local Whisper, Groq, Deepgram and ElevenLabs report it; Mistral and OpenAI do not). Empty when unknown, and always empty for `groq` and `openai`, whose models run without it. The local model needs it to not translate. |
+| `{{.Language}}` | The transcript's language in English, e.g. `Turkish`: the one you set, or with Auto-detect the one the transcription detected (local Whisper, Groq, Deepgram and ElevenLabs report it; Mistral and OpenAI do not). Empty when unknown, and always empty for `groq`, `openai` and `command`, whose models run without it. The local model needs it to not translate. |
 | `{{.Hints}}` | Your vocabulary from `hints.txt`, comma-separated; empty when there is none. |
 
 A prompt that uses another name, or does not parse, fails that rewrite: the

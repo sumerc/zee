@@ -23,6 +23,7 @@ import (
 	"zee/clipboard"
 	"zee/config"
 	"zee/encoder"
+	"zee/focus"
 	"zee/hotkey"
 	"zee/log"
 	"zee/login"
@@ -101,6 +102,9 @@ type recSession struct {
 	SilenceClose *atomic.Bool
 	PressedAt    time.Time     // when the press was accepted; drives the reflex-latency metric
 	Ended        chan struct{} // closed by recordSessions when the recording phase ends, however it ends
+	// Post is the post-transcribe config this recording runs, Auto resolved;
+	// recordSessions sets it when the recording starts.
+	Post config.PostTranscribe
 }
 
 type recordingConfig struct {
@@ -1042,8 +1046,8 @@ func recordSessions(getCapture func() audio.CaptureDevice, sessions <-chan recSe
 		isRecording.Store(true) // already set when the session came from tryStartSession
 		tray.SetRecording(true)
 		// The active post-transcribe profile, top-right; nothing for None.
-		pt, _ := posttranscribe.Resolve(config.Get().PostTranscribe)
-		overlay.SetTag(pt.Active, tagColor(pt.Active))
+		sess.Post = recordingPost()
+		overlay.SetTag(sess.Post.Active, tagColor(sess.Post.Active))
 		overlay.Show() // every path — hotkey, toggle, tray — funnels through here
 
 		done, err := handleRecording(capture, sess)
@@ -1199,7 +1203,7 @@ func ensureAutoPasteAccessibility() {
 func handleRecording(capture audio.CaptureDevice, sess recSession) (<-chan struct{}, error) {
 	clip.CancelRestore()
 
-	post, _ := posttranscribe.Resolve(config.Get().PostTranscribe)
+	post := sess.Post
 	configMu.Lock()
 	cfg := recordingConfig{
 		tr:        activeTranscriber,
@@ -1212,6 +1216,7 @@ func handleRecording(capture audio.CaptureDevice, sess recSession) (<-chan struc
 		tailWait:  time.Duration(config.Get().TailWaitMs) * time.Millisecond,
 	}
 	configMu.Unlock()
+
 	if cfg.post.Active != "" {
 		go posttranscribe.Warm(cfg.post)
 	}
@@ -1344,6 +1349,7 @@ func finishTranscription(sess transcriber.Session, clipCh chan clipSave, updates
 	if closeErr == nil && result.HasText && !result.NoSpeech && cfg.post.Active != "" {
 		post = log.PostTranscript{Profile: cfg.post.Active, Provider: posttranscribe.Provider(cfg.post), Model: posttranscribe.Model(cfg.post)}
 		t := time.Now()
+		overlay.SetState(overlay.PostTranscribing)
 		out, err := posttranscribe.Rewrite(cfg.post, cfg.hints, result.Lang, text)
 		lat.PostTranscribeMs = float64(time.Since(t).Microseconds()) / 1000
 		// cfg.post is the config this recording started with: if the user
@@ -1476,9 +1482,10 @@ func postMenu(pt config.PostTranscribe) []tray.PostProfile {
 			note = "downloading " + *p
 		}
 	}
-	var ps []tray.PostProfile
-	for _, n := range posttranscribe.Profiles(pt) {
-		ps = append(ps, tray.PostProfile{Name: n, Tip: posttranscribe.Describe(pt, n), Note: note, NoKey: noKey})
+	ps := []tray.PostProfile{{Name: posttranscribe.Auto, Label: "Auto", Note: note, NoKey: noKey,
+		Tip: "Pick the profile by the app you dictate into: the profile's applications words in config.json. None when no profile matches."}}
+	for i, n := range posttranscribe.Profiles(pt) {
+		ps = append(ps, tray.PostProfile{Name: n, Tip: posttranscribe.Describe(pt, n), Note: note, NoKey: noKey, Divider: i == 0})
 	}
 	return ps
 }
@@ -1496,7 +1503,8 @@ func pickPost(name string) {
 
 // postModels lists Post-Transcribe → Model in the transcription Model menu's
 // terms: ready, needs a download (with its size, or the progress of the one
-// that runs), or unavailable (no API key).
+// that runs), or unavailable (no API key, or a command whose program is not
+// found).
 func postModels(pt config.PostTranscribe) []tray.Model {
 	var ms []tray.Model
 	for _, c := range posttranscribe.Choices(pt) {
@@ -1506,6 +1514,8 @@ func postModels(pt config.PostTranscribe) []tray.Model {
 		target.Provider, target.Model = c.Provider, c.Model
 		if posttranscribe.KeyMissing(c.Provider) {
 			m.State = tray.ModelUnavailable
+		} else if posttranscribe.CommandMissing(target) {
+			m.State, m.Detail = tray.ModelUnavailable, "not found"
 		} else if size, missing := posttranscribe.Missing(target); missing {
 			m.State, m.Detail = tray.ModelNeedsDownload, size
 			if p := postDownload.Load(); p != nil {
@@ -1546,6 +1556,13 @@ func downloadPostModel(target config.PostTranscribe, done func()) {
 	if !postDownload.CompareAndSwap(nil, ptr("0%")) {
 		return
 	}
+	// A pick made while it downloads wins over the one that waited for it.
+	type pick struct{ active, provider, model string }
+	picked := func() pick {
+		c := config.Get().PostTranscribe
+		return pick{c.Active, c.Provider, c.Model}
+	}
+	before := picked()
 	refreshPostTray()
 	last := 0
 	err := posttranscribe.Download(target, func(f float64) {
@@ -1562,9 +1579,15 @@ func downloadPostModel(target config.PostTranscribe, done func()) {
 		refreshPostTray()
 		return
 	}
-	done()
+	if picked() == before {
+		done()
+	}
 	refreshPostTray()
-	alert.Info("The post-transcribe model is downloaded.\n\nIt runs from the next recording.")
+	next := "It runs from the next recording."
+	if config.Get().PostTranscribe.Active == "" {
+		next = "Pick a profile under Post-Transcribe → Profiles to use it."
+	}
+	alert.Info("The post-transcribe model is downloaded.\n\n" + next)
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -1589,6 +1612,23 @@ func normalizePost() config.Settings {
 		config.Update(func(s *config.Settings) { s.PostTranscribe, _ = posttranscribe.Normalize(s.PostTranscribe) })
 	}
 	return config.Get()
+}
+
+// frontmost is focus.Frontmost, a variable so tests can name the app.
+var frontmost = focus.Frontmost
+
+// recordingPost is the post-transcribe config a recording that starts now
+// runs. With Auto it is the profile for the focused app, read now, at the
+// press: switching apps while speaking changes nothing.
+func recordingPost() config.PostTranscribe {
+	pt, _ := posttranscribe.Resolve(config.Get().PostTranscribe)
+	if pt.Active != posttranscribe.Auto {
+		return pt
+	}
+	app := frontmost()
+	pt = posttranscribe.ForApp(pt, app.Name, app.BundleID)
+	log.Info(fmt.Sprintf("post_transcribe: auto app=%q profile=%s", app.String(), cmp.Or(pt.Active, "none")))
+	return pt
 }
 
 // resolvePost is pt as config.json was just loaded: an unknown profile name is

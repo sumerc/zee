@@ -38,9 +38,12 @@ type Settings struct {
 // PostTranscribe is the post_transcribe block of config.json. Active picks a
 // profile by name from Profiles; "" is off.
 type PostTranscribe struct {
-	Active   string `json:"active"`
-	Provider string `json:"provider,omitempty"` // "groq" (the default) or "local"
-	Model    string `json:"model,omitempty"`    // "" = the provider's default
+	Active   string `json:"active"`             // a profile name, "auto" (picked per app), or "" (off)
+	Provider string `json:"provider,omitempty"` // "groq" (the default), "openai", "local" or "command"
+	Model    string `json:"model,omitempty"`    // "" = the provider's default; a Commands name for "command"
+	// Commands are the programs the "command" provider can run, by name. No
+	// omitempty, as Profiles: deleting every command must not seed them again.
+	Commands map[string]Command `json:"commands"`
 	// Profiles has no omitempty: an empty map is the user deleting every
 	// profile, and must not read back as absent (which seeds the defaults).
 	Profiles map[string]Profile `json:"profiles"`
@@ -48,6 +51,13 @@ type PostTranscribe struct {
 	// colour); posttranscribe.Normalize folds them into Profiles once.
 	Prompts map[string]string `json:"prompts,omitempty"`
 	Colors  map[string]string `json:"colors,omitempty"`
+}
+
+// Command is a program the rewrite runs: Argv with "{{prompt}}" replaced by
+// the profile's prompt, the transcript on stdin, the rewrite read from stdout.
+type Command struct {
+	Argv     []string `json:"argv"`
+	TimeoutS int      `json:"timeout_s,omitempty"` // 0 = posttranscribe.DefaultCommandTimeout
 }
 
 // Profile is one post-transcribe profile: the whole system prompt, a template
@@ -58,6 +68,9 @@ type Profile struct {
 	// Color is "#RRGGBB". zee fills one in the first time the profile is used,
 	// so it stays the same from then on.
 	Color string `json:"color,omitempty"`
+	// Applications are words that pick this profile in Auto mode: one found
+	// in the focused app's name or bundle ID, ignoring case.
+	Applications []string `json:"applications,omitempty"`
 }
 
 const settingsFile = "config.json"
@@ -72,6 +85,7 @@ const defaultTailWaitMs = 50
 
 var (
 	mu      sync.Mutex
+	saveMu  sync.Mutex // serializes config.json writes; taken before mu, never inside it
 	current Settings
 	// loadFailed is set while config.json is there but did not read or parse
 	// at startup: the live settings are the defaults standing in for it, and
@@ -244,13 +258,20 @@ func Reload() (Settings, error) {
 func Update(fn func(*Settings)) {
 	mu.Lock()
 	fn(&current)
-	s, failed := current, loadFailed
+	failed := loadFailed
 	mu.Unlock()
 
 	if failed {
 		log.Warn("settings: config.json did not parse, not saving over it (fix it and pick Reload Config)")
 		return
 	}
+	// One save at a time, each of the settings as they are now: two Updates
+	// that saved their own copies could write the older one last.
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	mu.Lock()
+	s := current
+	mu.Unlock()
 	save(s)
 }
 

@@ -214,9 +214,23 @@ func modelTitle(m Model) string {
 			return m.Label + " — downloading " + m.Detail
 		}
 		return m.Label + " — downloading…"
+	case ModelUnavailable:
+		if m.Detail != "" {
+			return m.Label + " — " + m.Detail
+		}
+		return m.Label
 	default:
 		return m.Label
 	}
+}
+
+// unusableNote is the title suffix of a group whose models are all
+// unavailable: their Detail ("not found") when set, else the missing API key.
+func unusableNote(ms []Model) string {
+	if len(ms) > 0 && ms[0].Detail != "" {
+		return " (" + ms[0].Detail + ")"
+	}
+	return " (no API key)"
 }
 
 func SetLastRecording(dur time.Duration, totalMs float64) {
@@ -244,15 +258,16 @@ func OnEditSettings(fn func())    { editSettingsCb = fn }
 func OnEditCredentials(fn func()) { editCredsCb = fn }
 func OnReloadConfig(fn func())    { reloadCfgCb = fn }
 
-// PostProfile is one Post-Transcribe menu entry: the profile name and the
-// tooltip shown when hovering it. Note follows the name ("download 2.4 GB",
+// PostProfile is one Post-Transcribe menu entry: the profile name, the title
+// when it differs from the name (Label), and the tooltip shown when hovering
+// it. Note follows the name ("download 2.4 GB",
 // "downloading 42%"); a click on a noted entry is reported but does not move
 // the checkmark, since the profile cannot run yet. NoKey disables the entry
 // with "(no API key)", as the transcription Model menu does a provider
-// without one.
+// without one. Divider draws a separator line above the entry.
 type PostProfile struct {
-	Name, Tip, Note string
-	NoKey           bool
+	Name, Label, Tip, Note string
+	NoKey, Divider         bool
 }
 
 // noneTip is the tooltip of the None entry.
