@@ -219,6 +219,7 @@ type ProviderInfo struct {
 	Label        string
 	Models       []ModelInfo
 	Local        bool               // on-device engine: keyless, models on disk
+	Hints        bool               // its models get hints.txt's vocabulary
 	DefaultModel string             // the model a fresh instance loads (local only)
 	Available    func() bool        // at least one model usable right now
 	New          func() Transcriber // keyless: closes over the key / model dir
@@ -239,12 +240,13 @@ func SetKeySource(fn func(provider string) string) { keySource = fn }
 // cloudProvider builds a key-gated ProviderInfo. Availability is "key present";
 // every model shares that status and nothing is downloadable. The key is
 // resolved by provider name through the injected keySource.
-func cloudProvider(name, label string, models []ModelInfo, mk func(string) Transcriber) ProviderInfo {
+func cloudProvider(name, label string, models []ModelInfo, hints bool, mk func(string) Transcriber) ProviderInfo {
 	hasKey := func() bool { return keySource(name) != "" }
 	return ProviderInfo{
 		Name:      name,
 		Label:     label,
 		Models:    models,
+		Hints:     hints,
 		Available: hasKey,
 		New:       func() Transcriber { return mk(keySource(name)) },
 		Status:    func(string) ModelStatus { return ModelStatus{Ready: hasKey()} },
@@ -259,11 +261,11 @@ func Providers() []ProviderInfo {
 		// the startup default, with Whisper the multilingual option next to it.
 		parakeetProvider(),
 		whisperProvider(),
-		cloudProvider("deepgram", "Deepgram", DeepgramModels, func(k string) Transcriber { return NewDeepgram(k) }),
-		cloudProvider("openai", "OpenAI", OpenAIModels, func(k string) Transcriber { return NewOpenAI(k) }),
-		cloudProvider("groq", "Groq", GroqModels, func(k string) Transcriber { return NewGroq(k) }),
-		cloudProvider("mistral", "Mistral", MistralModels, func(k string) Transcriber { return NewMistral(k) }),
-		cloudProvider("elevenlabs", "ElevenLabs", ElevenLabsModels, func(k string) Transcriber { return NewElevenLabs(k) }),
+		cloudProvider("deepgram", "Deepgram", DeepgramModels, true, func(k string) Transcriber { return NewDeepgram(k) }),
+		cloudProvider("openai", "OpenAI", OpenAIModels, true, func(k string) Transcriber { return NewOpenAI(k) }),
+		cloudProvider("groq", "Groq", GroqModels, false, func(k string) Transcriber { return NewGroq(k) }), // whisper: no hints, see Groq.Transcribe
+		cloudProvider("mistral", "Mistral", MistralModels, true, func(k string) Transcriber { return NewMistral(k) }),
+		cloudProvider("elevenlabs", "ElevenLabs", ElevenLabsModels, true, func(k string) Transcriber { return NewElevenLabs(k) }),
 	}
 }
 

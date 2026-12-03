@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -611,5 +612,69 @@ func TestSettingsEditsKeepWriteBacks(t *testing.T) {
 	}
 	if r := send(3, `{"profile":{"name":"gone","prompt":"x"}}`); r.ID != 3 || !strings.Contains(r.Err, "No profile") {
 		t.Errorf("refused change: %+v", r)
+	}
+}
+
+// TestPinnedFlagsNotSaved: a setting zee's command line pinned (-lang tr,
+// -provider openai) runs as the flag set it, and reaches neither
+// config.json nor the window's reply, while the change itself is saved.
+func TestPinnedFlagsNotSaved(t *testing.T) {
+	config.SetDir(t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	before := config.Get()
+	pins := map[string]string{"language": "tr", "provider": "openai", "save_recordings": "true"}
+	if before.Language == "tr" || before.Provider == "openai" || before.SaveRecordings {
+		t.Fatalf("defaults %q/%q/%v already hold the pinned values", before.Language, before.Provider, before.SaveRecordings)
+	}
+	var ran config.Settings
+	// As applyCfg: the pins apply to the running copy only.
+	run := func(saved *config.Settings) {
+		s := *saved
+		keepFlags(&s, pins)
+		ran = s
+	}
+	var c settings.Change
+	if err := json.Unmarshal([]byte(`{"auto_paste":false}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := applyEdit(c, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ran.Language != "tr" || ran.Provider != "openai" || !ran.SaveRecordings || ran.AutoPaste {
+		t.Errorf("running: %q/%q/%v/%v, want tr/openai/true/false", ran.Language, ran.Provider, ran.SaveRecordings, ran.AutoPaste)
+	}
+	if reply.Language != before.Language || reply.Provider != before.Provider || reply.SaveRecordings || reply.AutoPaste {
+		t.Errorf("reply: %q/%q/%v/%v, want %q/%q/false/false", reply.Language, reply.Provider, reply.SaveRecordings, reply.AutoPaste, before.Language, before.Provider)
+	}
+	raw, err := os.ReadFile(config.SettingsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if s := config.Get(); s.Language != before.Language || s.Provider != before.Provider || s.SaveRecordings || s.AutoPaste {
+		t.Errorf("config.json: %q/%q/%v/%v, want %q/%q/false/false", s.Language, s.Provider, s.SaveRecordings, s.AutoPaste, before.Language, before.Provider)
+	}
+	if bytes.Contains(raw, []byte(`"openai"`)) || bytes.Contains(raw, []byte(`"tr"`)) {
+		t.Errorf("config.json holds a pinned value:\n%s", raw)
+	}
+}
+
+// TestServeSettingsLineTooLong: a request line over settingsLineMax stops
+// the reading, and serveSettings says why (openSettings then closes the
+// window's stdin).
+func TestServeSettingsLineTooLong(t *testing.T) {
+	config.SetDir(t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"id":1,"change":{"profile":{"name":"x","prompt":"` + strings.Repeat("a", settingsLineMax) + `"}}}` + "\n"
+	err := serveSettings(strings.NewReader(line), io.Discard, nil, nil)
+	if !errors.Is(err, bufio.ErrTooLong) {
+		t.Errorf("err = %v, want bufio.ErrTooLong", err)
 	}
 }

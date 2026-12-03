@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -168,24 +169,44 @@ func TestFailedResumeKeepsPart(t *testing.T) {
 
 // TestLockHeldThroughRename: the .part file stays locked until the model is
 // renamed into place, so a second downloader that opened it cannot lock it
-// and cut the finished model.
+// and cut the finished model. Once it can lock it, it sees that the file it
+// holds is no longer the .part file (os.SameFile) and leaves the installed
+// model, and the new .part file of a third download, alone.
 func TestLockHeldThroughRename(t *testing.T) {
 	data, sum := testData(resumeOverlap + 10)
 	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
 	m := Model{ID: "rename", Filename: "x.gguf", SizeBytes: int64(len(data)), SHA256: sum, Source: serveData(t, data).URL}
-	// The second downloader opened the .part file the first one writes.
 	if err := os.WriteFile(partPath(m), data[:10], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	second, err := os.OpenFile(partPath(m), os.O_RDWR, 0)
+
+	// The second downloader opens the .part file the first one then writes,
+	// and waits there, before its lock, until the first is done.
+	opened, release := make(chan struct{}), make(chan struct{})
+	var opens atomic.Int32
+	afterOpen = func() {
+		if opens.Add(1) == 1 {
+			close(opened)
+			<-release
+		}
+	}
+	defer func() { afterOpen = nil }()
+	second := make(chan error, 1)
+	go func() {
+		var got atomic.Int64
+		second <- download(context.Background(), m, &got)
+	}()
+	<-opened
+
+	held, err := os.OpenFile(partPath(m), os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer second.Close()
+	defer held.Close()
 	renamed := false
 	afterRename = func() {
 		renamed = true
-		if lockFile(second) == nil {
+		if lockFile(held) == nil {
 			t.Error("the file is unlocked once renamed: a second downloader could cut it")
 		}
 	}
@@ -196,13 +217,60 @@ func TestLockHeldThroughRename(t *testing.T) {
 	if !renamed {
 		t.Fatal("afterRename did not run")
 	}
-	// A download started now leaves the model alone.
-	var got atomic.Int64
-	if err := download(context.Background(), m, &got); err != nil {
+
+	// A third download has started a new .part file meanwhile.
+	third := []byte("third")
+	if err := os.WriteFile(partPath(m), third, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	close(release)
+	if err := <-second; err != nil {
+		t.Fatalf("second download: %v", err)
+	}
 	if b, _ := os.ReadFile(Path(m)); !bytes.Equal(b, data) {
-		t.Error("the model changed after a second download")
+		t.Error("the installed model changed after the second download")
+	}
+	if b, err := os.ReadFile(partPath(m)); err != nil || !bytes.Equal(b, third) {
+		t.Errorf("the third download's .part file: %q, %v; want it kept", b, err)
+	}
+}
+
+// TestRemoveOrphanParts: a download removes the .part files no model can
+// resume from (a model dropped from the registry, the earlier random-named
+// scheme) and keeps the parts of the registry's models and one that another
+// process holds locked.
+func TestRemoveOrphanParts(t *testing.T) {
+	data, sum := testData(1000)
+	dir := t.TempDir()
+	t.Setenv("ZEE_MODELS_DIR", dir)
+	m := Model{ID: "orphans", Filename: "x.gguf", SizeBytes: int64(len(data)), SHA256: sum, Source: serveData(t, data).URL}
+	current := filepath.Base(partPath(Default()))
+	for _, n := range []string{current, ".dropped-q4.gguf.part", ".x.gguf.123.part", ".busy.gguf.part", "notes.part"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("part"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	busy, err := os.Open(filepath.Join(dir, ".busy.gguf.part"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	if err := lockFile(busy); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Download(m, nil); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	want := []string{current, ".busy.gguf.part", "notes.part", "x.gguf"}
+	slices.Sort(want)
+	if !slices.Equal(left, want) {
+		t.Errorf("left %v, want %v", left, want)
 	}
 }
 

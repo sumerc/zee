@@ -320,28 +320,11 @@ func run() {
 	// Settings a flag set stay as the flag set them for this run: the settings
 	// window shows them locked, and its changes keep them (applyCfg).
 	if *debugTranscribeFlag {
-		settingsPins = append(settingsPins, "save_recordings=true")
+		flagPins["save_recordings"] = "true"
 	}
 	for name, key := range map[string]string{"lang": "language", "device": "device", "provider": "provider", "model": "model", "autopaste": "auto_paste"} {
 		if flagSet[name] {
-			settingsPins = append(settingsPins, key+"="+flag.Lookup(name).Value.String())
-		}
-	}
-	keepFlags := func(s *config.Settings) {
-		if flagSet["lang"] {
-			s.Language = *langFlag
-		}
-		if flagSet["device"] {
-			s.Device = *deviceFlag
-		}
-		if flagSet["autopaste"] {
-			s.AutoPaste = *autoPasteFlag
-		}
-		if flagSet["provider"] {
-			s.Provider = *providerFlag
-		}
-		if flagSet["model"] {
-			s.Model = *modelFlag
+			flagPins[key] = flag.Lookup(name).Value.String()
 		}
 	}
 	// Validate format
@@ -687,7 +670,7 @@ func run() {
 	// loop, between record cycles, like every other engine op.
 	applyCfg := func(saved *config.Settings) {
 		s := *saved
-		keepFlags(&s)
+		keepFlags(&s, flagPins)
 		configMu.Lock()
 		curProv, curModel := activeTranscriber.Name(), activeTranscriber.GetModel()
 		configMu.Unlock()
@@ -719,7 +702,7 @@ func run() {
 		}
 
 		tray.SelectLanguage(s.Language)
-		log.SetTranscribeEnabled(*debugTranscribeFlag || s.SaveRecordings)
+		log.SetTranscribeEnabled(s.SaveRecordings) // -debug-transcribe pins it on
 
 		captureMu.Lock()
 		devChanged := s.Device != preferredDevice
@@ -842,8 +825,8 @@ func openSettings() {
 		return
 	}
 	args := []string{"-from-zee", "-logdir", log.Dir()}
-	for _, p := range settingsPins {
-		args = append(args, "-pin", p)
+	for _, k := range slices.Sorted(maps.Keys(flagPins)) {
+		args = append(args, "-pin", k+"="+flagPins[k])
 	}
 	cmd := exec.Command(filepath.Join(filepath.Dir(exe), "zee-settings"), args...)
 	stderr := &tailWriter{max: settingsStderrMax}
@@ -862,7 +845,15 @@ func openSettings() {
 		return
 	}
 	go func() {
-		serveSettings(out, in, settingsEdits, func(c settings.Change) (config.Settings, error) { return editSettings(c) })
+		if err := serveSettings(out, in, settingsEdits, func(c settings.Change) (config.Settings, error) { return editSettings(c) }); err != nil {
+			log.Errorf("settings window: stopped reading it: %v", err)
+		}
+		// Whatever stopped the reading, the window must see zee go: with its
+		// stdin open, its next change would wait for a reply forever. On EOF
+		// it quits. What it still writes is read and dropped, so a write of
+		// the rest of a line too long to read does not block it.
+		in.Close()
+		io.Copy(io.Discard, out)
 		// Wait returns once the stderr copy is done, so the tail is complete.
 		if err := cmd.Wait(); err != nil {
 			tail := strings.TrimSpace(string(stderr.buf))
@@ -880,8 +871,10 @@ const settingsLineMax = 1 << 20
 // first with the settings as they are, then each request with the settings
 // after it. edit runs on the record loop, which takes it from edits; the
 // reply is written here, so a window that stops reading never holds up a
-// recording. Lines that are not requests are other output, and skipped.
-func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(settings.Change) (config.Settings, error)) {
+// recording. Lines that are not requests are other output, and skipped. It
+// returns why it stopped reading r: nil at EOF, else the read error (a line
+// over settingsLineMax).
+func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(settings.Change) (config.Settings, error)) error {
 	enc := json.NewEncoder(w)
 	enc.Encode(settings.Reply{Settings: config.Get()})
 	sc := bufio.NewScanner(r)
@@ -903,11 +896,36 @@ func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(sett
 		}
 		enc.Encode(<-done)
 	}
+	return sc.Err()
 }
 
-// settingsPins are the settings zee's command line set for this run, as
-// zee-settings' -pin name=value.
-var settingsPins []string
+// flagPins are the settings zee's command line set for this run, by their
+// config.json name, with the flag's value ("language": "tr"). They run as
+// the flag set them and are never saved (keepFlags); the settings window
+// gets them as -pin name=value and shows them locked.
+var flagPins = map[string]string{}
+
+// keepFlags sets s, the settings zee runs, to the pinned values. Only the
+// running copy goes through it, never the settings saved, so a flag value
+// never reaches config.json.
+func keepFlags(s *config.Settings, pins map[string]string) {
+	for k, v := range pins {
+		switch k {
+		case "language":
+			s.Language = v
+		case "device":
+			s.Device = v
+		case "auto_paste":
+			s.AutoPaste = v == "true"
+		case "save_recordings":
+			s.SaveRecordings = v == "true"
+		case "provider":
+			s.Provider = v
+		case "model":
+			s.Model = v
+		}
+	}
+}
 
 // settingsStderrMax bounds the zee-settings stderr that openSettings keeps.
 const settingsStderrMax = 2 << 10

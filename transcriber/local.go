@@ -94,6 +94,7 @@ func localProviderInfo(name, label, defaultID, defaultLang string, compiledIn, h
 		Label:        label,
 		Models:       modelInfos(models, langsFor),
 		Local:        true,
+		Hints:        hints,
 		DefaultModel: defaultID,
 		Available: func() bool {
 			m, ok := localmodel.ByID(defaultID)

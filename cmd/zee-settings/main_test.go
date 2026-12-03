@@ -190,3 +190,29 @@ func TestApplyPins(t *testing.T) {
 		t.Errorf("Pinned = %v", st.Pinned)
 	}
 }
+
+// TestOpenHints: Edit hints.txt opens hints.txt, created with its example
+// words when there is none yet; the window writes no config.json.
+func TestOpenHints(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ZEE_CONFIG_DIR", dir)
+	config.SetDir("")
+	var opened string
+	real := openFile
+	openFile = func(path string) error { opened = path; return nil }
+	defer func() { openFile = real }()
+	w := httptest.NewRecorder()
+	api().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/open-hints", nil))
+	if w.Code != 200 {
+		t.Fatalf("open-hints: %d %s", w.Code, w.Body)
+	}
+	if want := filepath.Join(dir, "hints.txt"); opened != want {
+		t.Errorf("opened %q, want %q", opened, want)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "hints.txt")); err != nil || len(b) == 0 {
+		t.Errorf("hints.txt: %d bytes, %v; want the example words", len(b), err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "config.json")); err == nil {
+		t.Error("opening hints.txt wrote config.json")
+	}
+}

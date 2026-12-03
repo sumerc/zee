@@ -61,6 +61,7 @@ type provider struct {
 	Name   string  `json:"name"`
 	Label  string  `json:"label"`
 	Group  string  `json:"group"`
+	Hints  bool    `json:"hints"` // its models get hints.txt
 	Models []model `json:"models"`
 }
 
@@ -249,7 +250,7 @@ func current() state {
 			}
 			st.Keys = append(st.Keys, k)
 		}
-		pv := provider{Name: p.Name, Label: p.Label, Group: p.Label}
+		pv := provider{Name: p.Name, Label: p.Label, Group: p.Label, Hints: p.Hints}
 		if p.Local {
 			pv.Group = "Local"
 		}
@@ -593,6 +594,22 @@ var reveal = func(dir string) error {
 	return application.Get().Env.OpenFileManager(dir, false)
 }
 
+// openFile opens a file in its default app: hints.txt in the text editor.
+var openFile = func(path string) error {
+	return application.Get().Browser.OpenFile(path)
+}
+
+// openHints opens hints.txt, creating it with its example words first
+// (config.GetHints), so a fresh install has one to edit. Opening it is not a
+// settings change: zee reads hints.txt again once it changes.
+func openHints() error {
+	config.GetHints()
+	if _, err := os.Stat(config.HintsPath()); err != nil {
+		return err
+	}
+	return openFile(config.HintsPath())
+}
+
 func api() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
@@ -655,6 +672,11 @@ func api() http.Handler {
 	})
 	mux.HandleFunc("POST /api/reveal-logs", func(w http.ResponseWriter, r *http.Request) {
 		if err := reveal(logDir()); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	})
+	mux.HandleFunc("POST /api/open-hints", func(w http.ResponseWriter, r *http.Request) {
+		if err := openHints(); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 		}
 	})

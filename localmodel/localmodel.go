@@ -235,6 +235,34 @@ const resumeOverlap = 1 << 20
 // lost) resumes from it.
 func partPath(m Model) string { return filepath.Join(Dir(), "."+m.Filename+".part") }
 
+// removeOrphanParts removes the .part files in dir that no download can
+// resume: of a model no longer in the registry (renamed or dropped after a
+// re-quantize), or a temp file of the earlier scheme, which had a random
+// name. They only hold space. The parts of the registry's models, and of m,
+// the model downloading, stay to resume from; so does one another process
+// holds locked, as it still writes it (a zee build with another registry).
+func removeOrphanParts(dir string, m Model) {
+	keep := map[string]bool{filepath.Base(partPath(m)): true}
+	for _, r := range models {
+		keep[filepath.Base(partPath(r))] = true
+	}
+	parts, _ := filepath.Glob(filepath.Join(dir, ".*.part"))
+	for _, p := range parts {
+		if keep[filepath.Base(p)] {
+			continue
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		busy := lockFile(f) != nil
+		f.Close()
+		if !busy {
+			os.Remove(p)
+		}
+	}
+}
+
 // Partial is how many bytes of m a stopped download left on disk; 0 when
 // none.
 func Partial(m Model) int64 {
@@ -274,6 +302,9 @@ var (
 	// afterRename, when set (tests), runs once the model is in place and
 	// before its file is let go.
 	afterRename func()
+	// afterOpen, when set (tests), runs once the .part file is open and
+	// before it is locked.
+	afterOpen func()
 )
 
 // Start downloads m in the background, resuming what a stopped download
@@ -385,17 +416,15 @@ func download(parent context.Context, m Model, got *atomic.Int64) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create models dir: %w", err)
 	}
-	// Temp files of the earlier scheme had random names and cannot resume.
-	if old, _ := filepath.Glob(filepath.Join(dir, "."+m.Filename+".*.part")); len(old) > 0 {
-		for _, o := range old {
-			os.Remove(o)
-		}
-	}
+	removeOrphanParts(dir, m) // before the disk check: they hold space
 	part, err := os.OpenFile(partPath(m), os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return fmt.Errorf("create temp: %w", err)
 	}
 	defer part.Close()
+	if afterOpen != nil {
+		afterOpen()
+	}
 	// Two writers on one .part file would corrupt it (zee setup and the
 	// settings window can both download).
 	if err := lockFile(part); err != nil {

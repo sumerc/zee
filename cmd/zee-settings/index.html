@@ -342,6 +342,8 @@ textarea { width: 100%; height: 210px; resize: vertical; padding: 9px 10px;
     <div class="card">
       <div class="row"><div class="label">Model<span class="hint" id="model_hint"></span></div><div class="picker" id="model"></div></div>
       <div class="row"><div class="label">Language<span class="hint" id="language_hint"></span></div><div class="picker" id="language"></div></div>
+      <div class="row"><div class="label">Vocabulary hints<span class="hint" id="hints_hint"></span></div>
+        <button class="btn" id="edit_hints">Edit hints.txt</button></div>
     </div>
   </section>
 
@@ -527,6 +529,12 @@ function render() {
          v => save({language: v}));
 
   keyHint($("model_hint"), prov.name, "Local models run on this computer; the others send the audio to their provider.");
+  // hints.txt goes to the model when it takes hints, and to post-processing
+  // prompts ({{.Hints}}). With neither, editing it changes nothing.
+  $("edit_hints").disabled = !prov.hints && !st.post_active;
+  $("hints_hint").textContent = prov.hints ? "Names and terms the model should spell right, one per line. Post-processing prompts get them too."
+    : st.post_active ? "This model ignores hints; post-processing prompts still get them."
+    : "This model ignores hints, and post-processing is off.";
   lockPins();
   keyHint($("post_model_hint"), st.post_provider, "");
   picker($("post_model"), st.post_choices.map(c => [c.Provider + "\u0000" + c.Model, c.Label || c.Model, dlNote(c.Size, keyNote(c.Provider, c.Note)), c.Group, c.Size && c.Model]),
@@ -663,7 +671,7 @@ function renderDetail() {
   };
   revert.onclick = () => { ta.value = p.prompt; ta.oninput(); };
   saveBtn.onclick = async () => {
-    const msg = await save({profile: {name: p.name, prompt: ta.value}});
+    const msg = await save({profile: {name: p.name, prompt: ta.value}}, true);
     if (msg) { err.textContent = msg; return; }
     delete drafts[p.name]; renderDetail();
   };
@@ -685,7 +693,7 @@ $("p_add").onclick = () => {
     if (e.key === "Escape") return renderList();
     if (e.key !== "Enter") return;
     const name = input.value.trim();
-    const msg = await save({profile: {name, new: true, copy_from: sel}});
+    const msg = await save({profile: {name, new: true, copy_from: sel}}, true);
     if (msg) { input.setCustomValidity(msg); input.reportValidity(); return; }
     sel = name; render();
   };
@@ -750,7 +758,7 @@ function renderEngine() {
   name.oninput = box.oninput = sync;
   saveBtn.onclick = async () => {
     const t = engineTest, n = name.value.trim();
-    const msg = await save({command: newCmd ? {name: n, line: box.value, new: true} : {name: cur.name, rename: n, line: box.value}});
+    const msg = await save({command: newCmd ? {name: n, line: box.value, new: true} : {name: cur.name, rename: n, line: box.value}}, true);
     if (msg) { err.textContent = msg; return; }
     newCmd = false;
     // The saved text is reformatted; a test of the same command still counts.
@@ -841,7 +849,7 @@ function renderKeys() {
     act.onmousedown = e => e.preventDefault();
     act.onclick = async () => {
       if (!input.value.trim() || input.value === shown) return save({key: {provider: k.provider, value: ""}});
-      const msg = await save({key: {provider: k.provider, value: input.value}});
+      const msg = await save({key: {provider: k.provider, value: input.value}}, true);
       if (msg) { input.setCustomValidity(msg); input.reportValidity(); }
     };
     input.oninput = () => { input.setCustomValidity(""); sync(); };
@@ -965,9 +973,21 @@ function toast(text) {
   toastTimer = setTimeout(() => $("toast").classList.remove("on"), text === "Saved" ? 900 : 2400);
 }
 // save sends one change and returns the error text, or "" when it is saved.
-async function save(change) {
+// When zee did not save it, the reason shows and the page goes back to what
+// zee runs, so a picker or a switch never shows a value zee does not hold. A
+// caller with its own error line (inline) shows the reason there and keeps
+// what was typed.
+async function save(change, inline = false) {
   const r = await fetch("/api/change", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(change)});
-  if (!r.ok) return (await r.text()).trim();
+  if (!r.ok) {
+    const msg = (await r.text()).trim();
+    if (!inline) {
+      toast(msg);
+      st = await (await fetch("/api/state")).json();
+      render();
+    }
+    return msg;
+  }
   st = await r.json();
   render();
   toast("Saved");
@@ -976,6 +996,10 @@ async function save(change) {
 
 $("save_recordings").onchange = e => save({save_recordings: e.target.checked});
 $("reveal_logs").onclick = () => fetch("/api/reveal-logs", {method: "POST"});
+$("edit_hints").onclick = async () => {
+  const r = await fetch("/api/open-hints", {method: "POST"});
+  if (!r.ok) toast((await r.text()).trim());
+};
 // The file manager's own name: Finder, Explorer, or Files.
 $("reveal_logs").textContent = /Mac/.test(navigator.platform) ? "Show in Finder" : /Win/.test(navigator.platform) ? "Show in Explorer" : "Open folder";
 $("auto_paste").onchange = e => save({auto_paste: e.target.checked});
