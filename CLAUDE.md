@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Rules
 - **CHANGELOG.md** — do not touch it. It is written only at release time, by hand. Never add an entry for a fix, a feature, or anything else during normal work.
 - **No performance numbers in code comments** — they are machine-specific and go stale silently. Say *what* is slow and *why* ("-play blocks while it starts the audio hardware"). If a number really must appear in a comment, name the machine with it (e.g. "~47 ms on an M5 Pro").
-- **config.json is zee's state, not a user file** — the settings window (tray → Settings…) and `zee setup` write it. Anything caused by editing it by hand (lost edits, invalid values) is the user's responsibility: not a bug, no code, no review finding. Only exception: if it does not load at startup, zee never writes its defaults over it, so the user's settings survive.
+- **config.json is zee's state, not a user file** — zee (for its settings window, tray → Settings…) and `zee setup` write it. Anything caused by editing it by hand (lost edits, invalid values) is the user's responsibility: not a bug, no code, no review finding. Only exception: if it does not load at startup, zee never writes its defaults over it, so the user's settings survive.
 - **Clean package interface** — every package must expose a single, platform-neutral interface describing *what it provides*, defined once (typically in `<pkg>.go`). Public API, shared types, and guard logic live there; platform/provider files (build-tag variants) only implement the backend hooks. Never duplicate the public API across build-tag files (see `audio/`: `audio.go` owns the capture interface plus `PlayStart/PlayEnd/...`, platform files provide only the backends — `initSound`/`playOne` for playback, the malgo/pulse capture impls).
 
 ## Build & Run
@@ -95,7 +95,8 @@ Option+Space keydown → record audio → encode (mode-based) → API call → c
 **Files:**
 - `main.go` - hotkey handling, audio capture, recording logic, panic recovery
 - `tray/` - system tray icon and its menu: status, record, copy/save the last recording, **Settings…**, updates, quit
-- `cmd/zee-settings/` - the settings window (Wails v3; WebKitGTK on Linux), its own process next to the zee binary (in Zee.app: `Contents/MacOS/zee-settings`). The tray's Settings… starts it with `-from-zee` (it quits when zee does) and it is single-instance; it writes config.json / credentials.json, downloads local models, and prints `changed` after each save, on which zee reloads between record cycles
+- `cmd/zee-settings/` - the settings window (Wails v3; WebKitGTK on Linux), its own process next to the zee binary (in Zee.app: `Contents/MacOS/zee-settings`). The tray's Settings… starts it with `-from-zee` (required; it quits when zee does) and it is single-instance. zee is the only writer of config.json and credentials.json: the window sends each change to zee on its stdout, zee applies it on the record loop between record cycles, saves once and sends back the settings to show on the window's stdin (`settings/` holds the change and its line protocol). The window downloads local models through `localmodel`'s per-model download jobs
+- `settings/` - the settings window's changes: `Change`, `Apply` (check + apply to a `config.Settings`; a key goes to credentials.json), and the `Request`/`Reply` lines between the window and zee
 - `encoder/` - AudioEncoder interface, FLAC, MP3, and Adaptive implementations
 - `transcriber/` - STT providers (Groq, OpenAI, Deepgram, Mistral, ElevenLabs) with shared TracedClient for HTTP timing metrics
 - `hotkey/` - global hotkey registration (Option+Space) with platform-specific backends

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	_ "net/http/pprof"
@@ -32,6 +33,7 @@ import (
 	"zee/overlay"
 	"zee/permissions"
 	"zee/posttranscribe"
+	"zee/settings"
 	"zee/setup"
 	"zee/shutdown"
 	"zee/transcriber"
@@ -123,8 +125,8 @@ type clipSave struct {
 var configMu sync.Mutex
 
 // captureMu guards the live captureDevice, plus selectedDevice and
-// preferredDevice, which the device-monitor goroutine and the settings reload
-// hot-swap while recordSessions reads the capture device for each new
+// preferredDevice, which the device-monitor goroutine and the settings window's
+// edits hot-swap while recordSessions reads the capture device for each new
 // recording.
 var captureMu sync.Mutex
 
@@ -316,7 +318,7 @@ func run() {
 		autoPaste = *autoPasteFlag
 	}
 	// Settings a flag set stay as the flag set them for this run: the settings
-	// window shows them locked, and a reload after its saves keeps them.
+	// window shows them locked, and its changes keep them (applyCfg).
 	if *debugTranscribeFlag {
 		settingsPins = append(settingsPins, "save_recordings=true")
 	}
@@ -515,10 +517,9 @@ func run() {
 	// when the provider is unchanged so we don't reload a local model twice. On a
 	// provider change it frees the outgoing model — Parakeet holds C/ggml memory
 	// (255 MB–1.4 GB) the GC can't reclaim, so dropping it without Close leaks.
-	// It must run only when no record/inference cycle is active (the settings
-	// reload claims the cycle first), so the freed model can't be one an
-	// in-flight session uses. It does not save: the caller applies config.json,
-	// so a write here could put zee's settings over a newer save from the window.
+	// It must run only when no record/inference cycle is active (a settings
+	// edit claims the cycle first), so the freed model can't be one an
+	// in-flight session uses. It does not save: its caller saves once.
 	applySwitch := func(p transcriber.ProviderInfo, model string) {
 		configMu.Lock()
 		from := activeTranscriber.Name() + "/" + activeTranscriber.GetModel()
@@ -590,7 +591,7 @@ func run() {
 				continue
 			}
 			// A switch closes the live capture device, so it waits for the
-			// cycle (or a settings reload) to end. last is left stale on purpose:
+			// cycle (or a settings edit) to end. last is left stale on purpose:
 			// the first tick after that sees the change and applies it.
 			if isRecording.Load() {
 				continue
@@ -598,7 +599,7 @@ func run() {
 			last = names
 			// Snapshot the device state under captureMu, then release before the
 			// switch calls (which re-lock it). preferredDevice is also written by
-			// the settings reload on another goroutine, so both are read under the
+			// the settings edits on the record loop, so both are read under the
 			// lock.
 			captureMu.Lock()
 			selName := ""
@@ -679,10 +680,13 @@ func run() {
 	sessions := make(chan recSession, 1)
 	go listenHotkey(hk, hotkey.LongPress(), sessions)
 
-	// Apply a re-read config.json field by field: the settings window saves
-	// it, and zee reloads after each save (reloadSettings). It runs only
-	// between record cycles, like every other engine op.
-	applyCfg := func(s config.Settings) {
+	// applyCfg puts a change from the settings window into effect, field by
+	// field, and corrects s, the settings to save, where it could not: a
+	// default model resolved, a login toggle or a hotkey that failed. The
+	// settings a flag pinned run as the flag set them. It runs on the record
+	// loop, between record cycles, like every other engine op.
+	applyCfg := func(saved *config.Settings) {
+		s := *saved
 		keepFlags(&s)
 		configMu.Lock()
 		curProv, curModel := activeTranscriber.Name(), activeTranscriber.GetModel()
@@ -696,21 +700,21 @@ func run() {
 			if p, ok := providerByName(reqProv); ok && len(p.Models) > 0 {
 				reqModel = p.Models[0].ID
 			} else {
-				log.Warnf("settings reload: unknown provider %q, keeping %s/%s", reqProv, curProv, curModel)
+				log.Warnf("settings: unknown provider %q, keeping %s/%s", reqProv, curProv, curModel)
 			}
 		}
 		if reqProv != "" && reqModel != "" && (reqProv != curProv || reqModel != curModel) {
-			// Only a ready model is applied — a file edit must not trigger a download.
+			// Only a ready model is applied — a change must not trigger a download.
 			// applySwitch (raw): the caller runs between record cycles.
 			if p, ok := providerByName(reqProv); ok && p.Status(reqModel).Ready {
 				applySwitch(p, reqModel)
-				// Saved only when the default was resolved, so config.json names
-				// the model that runs.
-				if s.Model == "" {
-					config.Update(func(c *config.Settings) { c.Provider = p.Name; c.Model = reqModel })
+				// Saved only when the default of the saved provider was
+				// resolved, so config.json names the model that runs.
+				if s.Model == "" && saved.Provider == reqProv {
+					saved.Model = reqModel
 				}
 			} else {
-				log.Warnf("settings reload: %s/%s not available, keeping %s/%s", reqProv, reqModel, curProv, curModel)
+				log.Warnf("settings: %s/%s not available, keeping %s/%s", reqProv, reqModel, curProv, curModel)
 			}
 		}
 
@@ -739,7 +743,7 @@ func run() {
 
 		// Guarded on Supported: where auto-start doesn't apply, Enabled is always
 		// false, so an auto_start:true config would retry a no-op Enable on every
-		// reload. The preference stays saved and takes effect in the installed app.
+		// change. The preference stays saved and takes effect in the installed app.
 		if login.Supported() && s.AutoStart != login.Enabled() {
 			var err error
 			if s.AutoStart {
@@ -748,12 +752,11 @@ func run() {
 				err = login.Disable()
 			}
 			if err != nil {
-				log.Errorf("settings reload: login toggle: %v", err)
+				log.Errorf("settings: login toggle: %v", err)
 				tray.SetError("Start on Login failed: " + err.Error())
 				// Save what is in effect, so the settings window does not show
 				// the value that failed as active.
-				on := login.Enabled()
-				config.Update(func(c *config.Settings) { c.AutoStart = on })
+				saved.AutoStart = login.Enabled()
 			}
 		}
 
@@ -761,55 +764,33 @@ func run() {
 
 		if want := s.Hotkey.OrDefault(); !want.Equal(hk.Current()) {
 			if err := hk.Rebind(want); err != nil {
-				log.Errorf("settings reload: hotkey %s: %v", want.Label, err)
+				log.Errorf("settings: hotkey %s: %v", want.Label, err)
 				tray.SetError("Hotkey " + want.Display() + " rejected — keeping " + hk.Current().Display())
-				cur := hk.Current()
-				config.Update(func(c *config.Settings) { c.Hotkey = cur })
+				saved.Hotkey = hk.Current()
 			} else {
-				log.Info("settings reload: hotkey → " + want.Label)
+				log.Info("settings: hotkey → " + want.Label)
 				tray.SetHotkeyLabel(want.Display())
 			}
 		}
 	}
-	// reloadSettings re-reads config.json and credentials.json after the
-	// settings window saved them.
-	reloadSettings := func() {
-		if _, err := config.Reload(); err != nil {
-			alert.Warn("Config reload failed — keeping current settings.\n\n" + err.Error())
-			return
-		}
-		applyCfg(normalizePost())
-
-		// Credentials may have changed too: a cloud transcriber bakes its key in
-		// at construction, so rebuild the active one.
-		configMu.Lock()
-		if !transcriber.IsLocal(activeTranscriber) {
-			if p, ok := providerByName(activeTranscriber.Name()); ok {
-				nt := p.New()
-				nt.SetModel(activeTranscriber.GetModel())
-				nt.SetLanguage(activeTranscriber.GetLanguage())
-				activeTranscriber = nt
+	editSettings = func(c settings.Change) (config.Settings, error) {
+		s, err := applyEdit(c, applyCfg)
+		if c.Key != nil {
+			// A cloud transcriber bakes its key in at construction, so
+			// rebuild the active one.
+			configMu.Lock()
+			if !transcriber.IsLocal(activeTranscriber) {
+				if p, ok := providerByName(activeTranscriber.Name()); ok {
+					nt := p.New()
+					nt.SetModel(activeTranscriber.GetModel())
+					nt.SetLanguage(activeTranscriber.GetLanguage())
+					activeTranscriber = nt
+				}
 			}
+			configMu.Unlock()
 		}
-		configMu.Unlock()
+		return s, err
 	}
-	// A save during a record cycle is applied when the cycle ends: the
-	// engine must not change under a session. The reload claims the cycle
-	// the way a press does, so a press during it is denied rather than
-	// starting a session on a transcriber or capture device being closed.
-	// Saves in a row coalesce into one reload.
-	go func() {
-		for range settingsChanged {
-			for !isRecording.CompareAndSwap(false, true) {
-				time.Sleep(200 * time.Millisecond)
-			}
-			func() {
-				// Released even if the reload panics, or zee could never record again.
-				defer isRecording.Store(false)
-				reloadSettings()
-			}()
-		}
-	}()
 
 	go func() {
 		for range trayRecordChan {
@@ -821,20 +802,39 @@ func run() {
 		captureMu.Lock()
 		defer captureMu.Unlock()
 		return captureDevice
-	}, sessions)
+	}, sessions, settingsEdits)
 }
 
-// settingsChanged gets a value each time the settings window saves. It holds
-// one, so saves in a row coalesce into one reload.
-var settingsChanged = make(chan struct{}, 1)
+// settingsEdits carries the settings window's changes to the record loop,
+// which runs each one between record cycles (see recordSessions).
+var settingsEdits = make(chan func())
+
+// editSettings applies one change from the settings window and returns the
+// settings saved. main sets it once the engine it changes is up; it runs on
+// the record loop.
+var editSettings func(settings.Change) (config.Settings, error)
+
+// applyEdit applies change c to a copy of the settings, puts it into effect
+// with run, which corrects the copy where it could not, and saves the result
+// once. zee is the only writer of config.json, so what run corrects is what
+// the file and the window get.
+func applyEdit(c settings.Change, run func(*config.Settings)) (config.Settings, error) {
+	s := config.Get()
+	if err := settings.Apply(&s, c); err != nil {
+		return config.Get(), err
+	}
+	run(&s)
+	return s, config.Save(s)
+}
 
 // openSettings opens the settings window: zee-settings, next to the zee
 // binary. It is single-instance, so a second open brings the open window to
-// the front. It prints "changed" after each save, and zee reloads. -from-zee
-// makes it quit when zee does: its stdin, a pipe from zee, then closes.
-// -logdir is zee's log folder, which the window cannot know when -logpath or
-// ZEE_LOG_PATH moved it. When it exits with an error (config.json does not
-// load, the window cannot start), its stderr tail is logged and shown.
+// the front. zee owns the settings: the window sends each change on its
+// stdout and gets the saved settings back on its stdin (serveSettings).
+// -from-zee makes it quit when zee does: its stdin then closes. -logdir is
+// zee's log folder, which the window cannot know when -logpath or
+// ZEE_LOG_PATH moved it. When it exits with an error (the window cannot
+// start), its stderr tail is logged and shown.
 func openSettings() {
 	exe, err := os.Executable()
 	if err != nil {
@@ -848,9 +848,10 @@ func openSettings() {
 	cmd := exec.Command(filepath.Join(filepath.Dir(exe), "zee-settings"), args...)
 	stderr := &tailWriter{max: settingsStderrMax}
 	cmd.Stderr = stderr
+	var in io.WriteCloser
 	out, err := cmd.StdoutPipe()
 	if err == nil {
-		_, err = cmd.StdinPipe()
+		in, err = cmd.StdinPipe()
 	}
 	if err == nil {
 		err = cmd.Start()
@@ -861,15 +862,7 @@ func openSettings() {
 		return
 	}
 	go func() {
-		sc := bufio.NewScanner(out)
-		for sc.Scan() {
-			if sc.Text() == "changed" {
-				select {
-				case settingsChanged <- struct{}{}:
-				default:
-				}
-			}
-		}
+		serveSettings(out, in, settingsEdits, func(c settings.Change) (config.Settings, error) { return editSettings(c) })
 		// Wait returns once the stderr copy is done, so the tail is complete.
 		if err := cmd.Wait(); err != nil {
 			tail := strings.TrimSpace(string(stderr.buf))
@@ -877,6 +870,39 @@ func openSettings() {
 			alert.Warn("Settings closed with an error.\n\n" + cmp.Or(tail, err.Error()))
 		}
 	}()
+}
+
+// settingsLineMax bounds one line from the settings window: a change holds
+// at most a profile's prompt.
+const settingsLineMax = 1 << 20
+
+// serveSettings answers the settings window until it closes its stdout (r):
+// first with the settings as they are, then each request with the settings
+// after it. edit runs on the record loop, which takes it from edits; the
+// reply is written here, so a window that stops reading never holds up a
+// recording. Lines that are not requests are other output, and skipped.
+func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(settings.Change) (config.Settings, error)) {
+	enc := json.NewEncoder(w)
+	enc.Encode(settings.Reply{Settings: config.Get()})
+	sc := bufio.NewScanner(r)
+	sc.Buffer(nil, settingsLineMax)
+	for sc.Scan() {
+		var req settings.Request
+		if json.Unmarshal(sc.Bytes(), &req) != nil || req.ID == 0 {
+			continue
+		}
+		done := make(chan settings.Reply, 1)
+		edits <- func() {
+			s, err := edit(req.Change)
+			rep := settings.Reply{ID: req.ID, Settings: s}
+			if err != nil {
+				log.Warnf("settings: %v", err)
+				rep.Err = err.Error()
+			}
+			done <- rep
+		}
+		enc.Encode(<-done)
+	}
 }
 
 // settingsPins are the settings zee's command line set for this run, as
@@ -956,7 +982,7 @@ func tryStartSession(sessions chan<- recSession) *recSession {
 }
 
 // recordSessions is the core record→transcribe loop, shared by the live app and
-// tests. isRecording stays true for the WHOLE cycle — recording AND inference —
+// tests. Between cycles it also runs the settings window's edits. isRecording stays true for the WHOLE cycle — recording AND inference —
 // so listenHotkey blocks a new recording while a transcription is still running
 // (handleRecording returns a `done` channel that closes when inference ends).
 //
@@ -964,36 +990,61 @@ func tryStartSession(sessions chan<- recSession) *recSession {
 // hot-swap — e.g. the mic being unplugged and the monitor switching to system
 // default — is picked up on the next recording instead of reusing a stale,
 // now-invalid device.
-func recordSessions(getCapture func() audio.CaptureDevice, sessions <-chan recSession) {
-	for sess := range sessions {
-		capture := getCapture()
-		log.Info("recording_start")
-		log.Info("recording_device: " + capture.DeviceName())
-		isRecording.Store(true) // already set when the session came from tryStartSession
-		tray.SetRecording(true)
-		// The active post-transcribe profile, top-right; nothing for None.
-		sess.Post = recordingPost()
-		overlay.SetTag(sess.Post.Active, tagColor(sess.Post.Active))
-		overlay.Show() // every path — hotkey, toggle, tray — funnels through here
+func recordSessions(getCapture func() audio.CaptureDevice, sessions <-chan recSession, edits <-chan func()) {
+	for {
+		select {
+		case sess, ok := <-sessions:
+			if !ok {
+				return
+			}
+			runSession(getCapture, sess)
+		case edit := <-edits:
+			// The edit claims the cycle the way a press does, so a press
+			// during it is denied rather than starting a session on a
+			// transcriber or capture device being closed. A press that
+			// claimed it first has its session on the way: it runs first.
+			for !isRecording.CompareAndSwap(false, true) {
+				sess, ok := <-sessions
+				if !ok {
+					return
+				}
+				runSession(getCapture, sess)
+			}
+			edit()
+			isRecording.Store(false)
+		}
+	}
+}
 
-		done, err := handleRecording(capture, sess)
-		close(sess.Ended)
-		if err != nil {
-			log.Errorf("recording error: %v", err)
-			tray.SetError(err.Error())
-		}
-		if done != nil {
-			isTranscribing.Store(true)
-			overlay.SetState(overlay.Transcribing)
-			<-done // hold isRecording too — blocks re-record
-			isTranscribing.Store(false)
-		}
-		isRecording.Store(false)
-		tray.SetRecording(false)
-		overlay.Hide() // one exit for the whole cycle: record, then inference
-		if afterRecordCycle != nil {
-			afterRecordCycle()
-		}
+// runSession runs one record cycle: recording, then inference.
+func runSession(getCapture func() audio.CaptureDevice, sess recSession) {
+	capture := getCapture()
+	log.Info("recording_start")
+	log.Info("recording_device: " + capture.DeviceName())
+	isRecording.Store(true) // already set when the session came from tryStartSession
+	tray.SetRecording(true)
+	// The active post-transcribe profile, top-right; nothing for None.
+	sess.Post = recordingPost()
+	overlay.SetTag(sess.Post.Active, tagColor(sess.Post.Active))
+	overlay.Show() // every path — hotkey, toggle, tray — funnels through here
+
+	done, err := handleRecording(capture, sess)
+	close(sess.Ended)
+	if err != nil {
+		log.Errorf("recording error: %v", err)
+		tray.SetError(err.Error())
+	}
+	if done != nil {
+		isTranscribing.Store(true)
+		overlay.SetState(overlay.Transcribing)
+		<-done // hold isRecording too — blocks re-record
+		isTranscribing.Store(false)
+	}
+	isRecording.Store(false)
+	tray.SetRecording(false)
+	overlay.Hide() // one exit for the whole cycle: record, then inference
+	if afterRecordCycle != nil {
+		afterRecordCycle()
 	}
 }
 
@@ -1398,8 +1449,7 @@ func finishTranscription(sess transcriber.Session, clipCh chan clipSave, updates
 // loadConfig loads config.json at startup and normalizes it. A file that
 // does not load runs on the defaults and is not saved over — config skips
 // every save, from here or any later setting change, until the user fixes the
-// file and zee reloads it: after a save in the settings window, or at the next
-// start.
+// file and starts zee again.
 func loadConfig() config.Settings {
 	if err := config.Load(); err != nil {
 		log.Warnf("settings: %v", err)
@@ -1410,10 +1460,14 @@ func loadConfig() config.Settings {
 
 // normalizePost brings config.json's post_transcribe block to its current
 // form — the default profiles the first time, the earlier prompts/colors maps
-// folded in — saves it if that changed anything, and returns the settings.
+// folded in, a palette colour for each profile — saves it if that changed
+// anything, and returns the settings.
 func normalizePost() config.Settings {
-	if _, changed := posttranscribe.Normalize(config.Get().PostTranscribe); changed {
-		config.Update(func(s *config.Settings) { s.PostTranscribe, _ = posttranscribe.Normalize(s.PostTranscribe) })
+	s := config.Get()
+	var changed bool
+	s.PostTranscribe, changed = posttranscribe.Normalize(s.PostTranscribe)
+	if settings.Recolor(&s) || changed {
+		config.Update(func(c *config.Settings) { *c = s })
 	}
 	return config.Get()
 }

@@ -2,9 +2,13 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +21,7 @@ import (
 	"zee/hotkey"
 	"zee/overlay"
 	"zee/posttranscribe"
+	"zee/settings"
 	"zee/transcriber"
 )
 
@@ -53,7 +58,7 @@ func TestRecordSessionsBlocksDuringInference(t *testing.T) {
 
 	sessions := make(chan recSession, 1)
 	loopDone := make(chan struct{})
-	go func() { recordSessions(func() audio.CaptureDevice { return capture }, sessions); close(loopDone) }()
+	go func() { recordSessions(func() audio.CaptureDevice { return capture }, sessions, nil); close(loopDone) }()
 
 	// Start a recording, let it capture briefly, then stop it (as a keyup would)
 	// so the 800ms "inference" begins.
@@ -124,7 +129,7 @@ func TestRecordSessionsPicksUpDeviceSwitch(t *testing.T) {
 
 	sessions := make(chan recSession, 1)
 	loopDone := make(chan struct{})
-	go func() { recordSessions(getCapture, sessions); close(loopDone) }()
+	go func() { recordSessions(getCapture, sessions, nil); close(loopDone) }()
 
 	runSession := func() {
 		want := atomic.LoadInt32(&cycles) + 1
@@ -494,5 +499,117 @@ func TestRecordingPostAuto(t *testing.T) {
 	config.Update(func(s *config.Settings) { s.PostTranscribe.Active = "clean" })
 	if got := recordingPost().Active; got != "clean" {
 		t.Errorf("clean picked by hand = %q in Ghostty, want clean", got)
+	}
+}
+
+// TestSettingsEditWaitsForCycle: an edit from the settings window runs on
+// the record loop once the cycle in progress (recording and inference) has
+// ended, and holds the cycle while it runs, so a press is denied meanwhile.
+func TestSettingsEditWaitsForCycle(t *testing.T) {
+	audio.DisableBeep()
+	isRecording.Store(false)
+	fake := transcriber.NewFake("hello", nil)
+	fake.SetDelay(300 * time.Millisecond)
+	activeTranscriber = fake
+	ctx, err := audio.NewFakeContext("test/data/short.wav", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture, err := ctx.NewCapture(nil, audio.CaptureConfig{SampleRate: encoder.SampleRate, Channels: encoder.Channels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer capture.Close()
+	var cycles atomic.Int32
+	afterRecordCycle = func() { cycles.Add(1) }
+	defer func() { afterRecordCycle = nil }()
+
+	sessions := make(chan recSession, 1)
+	edits := make(chan func())
+	loopDone := make(chan struct{})
+	go func() {
+		recordSessions(func() audio.CaptureDevice { return capture }, sessions, edits)
+		close(loopDone)
+	}()
+
+	sessions <- recSession{Stop: resetStop(), SilenceClose: &atomic.Bool{}, Ended: make(chan struct{})}
+	time.Sleep(100 * time.Millisecond)
+	requestStop()
+	ran := make(chan [2]bool, 1)
+	go func() {
+		edits <- func() { ran <- [2]bool{cycles.Load() == 1, isRecording.Load()} }
+	}()
+	select {
+	case r := <-ran:
+		if !r[0] {
+			t.Error("the edit ran during the record cycle")
+		}
+		if !r[1] {
+			t.Error("the edit ran without holding the cycle")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the edit never ran")
+	}
+	close(sessions)
+	<-loopDone
+	if isRecording.Load() {
+		t.Error("isRecording still set after the edit")
+	}
+}
+
+// TestSettingsEditsKeepWriteBacks: zee is config.json's only writer. A
+// change from the window and what zee corrects in it (a hotkey it could not
+// register) are saved together, in one write, and the window's next change
+// keeps both: the window has no copy of its own to save over them.
+func TestSettingsEditsKeepWriteBacks(t *testing.T) {
+	config.SetDir(t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	kept := hotkey.Combo{Mods: []string{"ctrl"}, Key: 2, Label: "kept"}
+	run := func(s *config.Settings) { s.Hotkey = kept } // the new hotkey is rejected
+	edits := make(chan func())
+	defer close(edits)
+	go func() {
+		for f := range edits {
+			f()
+		}
+	}()
+	reqR, reqW := io.Pipe()
+	repR, repW := io.Pipe()
+	defer reqW.Close()
+	go serveSettings(reqR, repW, edits, func(c settings.Change) (config.Settings, error) { return applyEdit(c, run) })
+	dec := json.NewDecoder(repR)
+	read := func() settings.Reply {
+		var r settings.Reply
+		if err := dec.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := read(); r.ID != 0 || r.Settings.Language != config.Get().Language {
+		t.Fatalf("first reply %+v, want the settings at open", r)
+	}
+	send := func(id int, change string) settings.Reply {
+		fmt.Fprintf(reqW, "{\"id\":%d,\"change\":%s}\n", id, change)
+		return read()
+	}
+
+	r := send(1, `{"hotkey":{"mods":["alt"],"key":4,"label":"new"},"auto_paste":false}`)
+	if r.ID != 1 || r.Err != "" || r.Settings.Hotkey.Label != "kept" || r.Settings.AutoPaste {
+		t.Errorf("reply %+v, want auto_paste off and zee's hotkey", r)
+	}
+	fmt.Fprintln(reqW, "a line that is not a request")
+	if r := send(2, `{"language":"tr"}`); r.ID != 2 || r.Err != "" {
+		t.Errorf("reply %+v", r)
+	}
+	if err := config.Load(); err != nil { // what is on disk
+		t.Fatal(err)
+	}
+	if s := config.Get(); s.Hotkey.Label != "kept" || s.AutoPaste || s.Language != "tr" {
+		t.Errorf("config.json: hotkey %q, auto_paste %v, language %q; want kept, false, tr", s.Hotkey.Label, s.AutoPaste, s.Language)
+	}
+	if r := send(3, `{"profile":{"name":"gone","prompt":"x"}}`); r.ID != 3 || !strings.Contains(r.Err, "No profile") {
+		t.Errorf("refused change: %+v", r)
 	}
 }

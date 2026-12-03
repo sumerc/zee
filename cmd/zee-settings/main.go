@@ -1,10 +1,13 @@
-// Command zee-settings is a spike: zee's settings in a Wails v3 window with
-// tabs, run as its own process next to the tray. It reads and writes
-// config.json through the config package, and prints "changed" on stdout
-// after each save, so a parent tray process can apply it as Reload Config.
+// Command zee-settings is zee's settings in a Wails v3 window with tabs, run
+// as its own process next to the tray; zee opens it (tray → Settings…). zee
+// owns config.json and credentials.json: the window writes neither. It shows
+// the settings zee sends on its stdin, and sends each change to zee on its
+// stdout (see package settings); zee applies it between record cycles, saves
+// it, and sends back the settings to show.
 package main
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"embed"
 	"encoding/json"
@@ -33,6 +36,7 @@ import (
 	"zee/login"
 	"zee/overlay"
 	"zee/posttranscribe"
+	"zee/settings"
 	"zee/transcriber"
 )
 
@@ -80,27 +84,11 @@ type key struct {
 	Hint     string `json:"hint"`
 }
 
-// keyEdit sets a provider's key; an empty Value removes it.
-type keyEdit struct {
-	Provider string `json:"provider"`
-	Value    string `json:"value"`
-}
-
 // command is one post-processing command as the page edits it: its argv as
 // one shell-style line.
 type command struct {
 	Name string `json:"name"`
 	Line string `json:"line"`
-}
-
-// commandEdit adds, changes, renames (Rename, the new name) or deletes a
-// command. New also makes it the post-processing model.
-type commandEdit struct {
-	Name   string `json:"name"`
-	Rename string `json:"rename"`
-	Line   string `json:"line"`
-	New    bool   `json:"new"`
-	Delete bool   `json:"delete"`
 }
 
 type profile struct {
@@ -109,20 +97,6 @@ type profile struct {
 	Prompt       string   `json:"prompt"`
 	Color        string   `json:"color"`
 	Applications []string `json:"applications"`
-}
-
-// profileEdit changes one profile: the fields that are set. New creates it,
-// with the prompt and description of CopyFrom unless they are set, and no
-// apps: Auto takes the first profile by name whose apps match, so a copied
-// list would let a copy that sorts first take over its source's apps.
-type profileEdit struct {
-	Name         string    `json:"name"`
-	New          bool      `json:"new"`
-	CopyFrom     string    `json:"copy_from"`
-	Description  *string   `json:"description"`
-	Prompt       *string   `json:"prompt"`
-	Color        *string   `json:"color"`
-	Applications *[]string `json:"applications"`
 }
 
 type state struct {
@@ -155,25 +129,6 @@ type state struct {
 	// Pinned are the settings zee's command line set for this run, by JSON
 	// name, with the flag that set them ("-lang"). The page locks them.
 	Pinned map[string]string `json:"pinned"`
-}
-
-// change is one edit from the window: the fields it sets, by JSON name.
-type change struct {
-	Hotkey         *hotkey.Combo `json:"hotkey"`
-	Device         *string       `json:"device"`
-	AutoPaste      *bool         `json:"auto_paste"`
-	AutoStart      *bool         `json:"auto_start"`
-	SaveRecordings *bool         `json:"save_recordings"`
-	Provider       *string       `json:"provider"`
-	Model          *string       `json:"model"`
-	Language       *string       `json:"language"`
-	PostActive     *string       `json:"post_active"`
-	PostProvider   *string       `json:"post_provider"`
-	PostModel      *string       `json:"post_model"`
-	Profile        *profileEdit  `json:"profile"`
-	Delete         *string       `json:"delete"`
-	Key            *keyEdit      `json:"key"`
-	Command        *commandEdit  `json:"command"`
 }
 
 // localText names the on-device models by model first, then what they are
@@ -255,7 +210,7 @@ func commandLine(argv []string) string {
 }
 
 func current() state {
-	s := config.Get()
+	s := cfg()
 	pt, _ := posttranscribe.Normalize(s.PostTranscribe)
 	st := state{
 		Version:        version,
@@ -325,7 +280,7 @@ func current() state {
 		st.PostChoices = append(st.PostChoices, postChoice{c, postNote(c, pt), size, partial})
 	}
 	for _, n := range slices.Sorted(maps.Keys(pt.Commands)) {
-		st.Commands = append(st.Commands, command{n, joinLine(pt.Commands[n].Argv)})
+		st.Commands = append(st.Commands, command{n, settings.JoinLine(pt.Commands[n].Argv)})
 	}
 	st.Downloads = downloads()
 	for _, n := range posttranscribe.Profiles(pt) {
@@ -336,6 +291,111 @@ func current() state {
 	return st
 }
 
+// zee is the pipe to zee, which owns the settings.
+var zee *conn
+
+// conn is the window's end of the pipe to zee: requests go out on out,
+// replies come in on in.
+type conn struct {
+	outMu sync.Mutex // one request line at a time
+	out   io.Writer
+
+	mu       sync.Mutex
+	next     int
+	waiting  map[int]chan settings.Reply
+	gone     bool
+	settings config.Settings // as zee last sent them
+	ready    chan struct{}   // closed at zee's first reply
+}
+
+// connect reads zee's replies from in until zee closes it (it quit), and
+// then calls gone.
+func connect(in io.Reader, out io.Writer, gone func()) *conn {
+	c := &conn{out: out, waiting: map[int]chan settings.Reply{}, ready: make(chan struct{})}
+	go func() {
+		sc := bufio.NewScanner(in)
+		sc.Buffer(nil, 4<<20)
+		for sc.Scan() {
+			var r settings.Reply
+			if json.Unmarshal(sc.Bytes(), &r) != nil {
+				continue
+			}
+			c.mu.Lock()
+			c.settings = r.Settings
+			if ch := c.waiting[r.ID]; ch != nil {
+				delete(c.waiting, r.ID)
+				ch <- r
+			}
+			c.mu.Unlock()
+			select {
+			case <-c.ready:
+			default:
+				close(c.ready)
+			}
+		}
+		c.mu.Lock()
+		c.gone = true
+		for id, ch := range c.waiting {
+			delete(c.waiting, id)
+			close(ch)
+		}
+		c.mu.Unlock()
+		select {
+		case <-c.ready:
+		default:
+			close(c.ready)
+		}
+		gone()
+	}()
+	return c
+}
+
+// get is the settings as zee last sent them; it waits for the first.
+func (c *conn) get() config.Settings {
+	<-c.ready
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.settings
+}
+
+// send asks zee to make change ch, and returns once zee saved it (or why
+// it did not).
+func (c *conn) send(ch settings.Change) error {
+	c.mu.Lock()
+	if c.gone {
+		c.mu.Unlock()
+		return errors.New("Zee quit, so nothing is saved.")
+	}
+	c.next++
+	id := c.next
+	reply := make(chan settings.Reply, 1)
+	c.waiting[id] = reply
+	c.mu.Unlock()
+	line, err := json.Marshal(settings.Request{ID: id, Change: ch})
+	if err == nil {
+		c.outMu.Lock()
+		_, err = c.out.Write(append(line, '\n'))
+		c.outMu.Unlock()
+	}
+	if err != nil {
+		c.mu.Lock()
+		delete(c.waiting, id)
+		c.mu.Unlock()
+		return err
+	}
+	r, ok := <-reply
+	if !ok {
+		return errors.New("Zee quit before it saved the change.")
+	}
+	if r.Err != "" {
+		return errors.New(r.Err)
+	}
+	return nil
+}
+
+// cfg is the settings the window shows: zee's.
+func cfg() config.Settings { return zee.get() }
+
 // keyHint is a key's first and last four characters, as provider
 // dashboards show it, so you can tell which key is saved. A key too short
 // to hide its middle shows no hint.
@@ -344,215 +404,6 @@ func keyHint(k string) string {
 		return ""
 	}
 	return k[:4] + "…" + k[len(k)-4:]
-}
-
-// check rejects an edit that config.json or credentials.json must not hold.
-func check(c change) error {
-	if k := c.Key; k != nil {
-		if !slices.ContainsFunc(transcriber.Providers(), func(p transcriber.ProviderInfo) bool { return p.Name == k.Provider && !p.Local }) {
-			return fmt.Errorf("No cloud provider named %q.", k.Provider)
-		}
-		// SetAPIKey rewrites the file from what it can read, so on an
-		// unreadable file it would drop every other key.
-		if err := config.CredentialsError(); err != nil {
-			return fmt.Errorf("credentials.json cannot be read, so it is not changed: %v", err)
-		}
-	}
-	if m := c.Command; m != nil {
-		_, exists := config.Get().PostTranscribe.Commands[m.Name]
-		switch {
-		case strings.TrimSpace(m.Name) == "" || m.Name != strings.TrimSpace(m.Name):
-			return errors.New("The name is empty or starts or ends with a space.")
-		case m.New && exists:
-			return fmt.Errorf("A command named %q exists.", m.Name)
-		case !m.New && !exists:
-			return fmt.Errorf("No command named %q.", m.Name)
-		}
-		if m.Rename != "" && m.Rename != m.Name {
-			if _, taken := config.Get().PostTranscribe.Commands[m.Rename]; taken {
-				return fmt.Errorf("A command named %q exists.", m.Rename)
-			}
-			if m.Rename != strings.TrimSpace(m.Rename) {
-				return errors.New("The name starts or ends with a space.")
-			}
-		}
-		if !m.Delete {
-			if _, err := splitLine(m.Line); err != nil {
-				return err
-			}
-		}
-	}
-	e := c.Profile
-	if e == nil {
-		return nil
-	}
-	profiles := config.Get().PostTranscribe.Profiles
-	_, exists := profiles[e.Name]
-	switch {
-	case strings.TrimSpace(e.Name) == "" || e.Name != strings.TrimSpace(e.Name):
-		return errors.New("The name is empty or starts or ends with a space.")
-	case e.Name == posttranscribe.Auto:
-		return errors.New(`"auto" is the Auto mode, not a profile name.`)
-	case e.New && exists:
-		return fmt.Errorf("A profile named %q exists.", e.Name)
-	case !e.New && !exists:
-		return fmt.Errorf("No profile named %q.", e.Name)
-	}
-	if e.Prompt != nil {
-		return posttranscribe.CheckPrompt(e.Name, *e.Prompt)
-	}
-	if e.New && e.CopyFrom != "" {
-		if _, ok := profiles[e.CopyFrom]; !ok {
-			return fmt.Errorf("No profile %q to copy the prompt from.", e.CopyFrom)
-		}
-	}
-	return nil
-}
-
-func apply(c change) {
-	config.Update(func(s *config.Settings) {
-		pt := &s.PostTranscribe
-		if e := c.Profile; e != nil {
-			pt.Profiles = maps.Clone(pt.Profiles)
-			if pt.Profiles == nil {
-				pt.Profiles = map[string]config.Profile{}
-			}
-			p := pt.Profiles[e.Name]
-			if e.New {
-				p = profileSource(pt.Profiles, e.CopyFrom)
-				p.Applications = nil
-				p.Color = overlay.PickTagColor(profileColors(pt.Profiles))
-			}
-			setp := func(dst *string, v *string) {
-				if v != nil {
-					*dst = *v
-				}
-			}
-			setp(&p.Description, e.Description)
-			setp(&p.Prompt, e.Prompt)
-			setp(&p.Color, e.Color)
-			if e.Applications != nil {
-				p.Applications = slices.DeleteFunc(slices.Clone(*e.Applications), func(a string) bool { return strings.TrimSpace(a) == "" })
-			}
-			pt.Profiles[e.Name] = p
-		}
-		if m := c.Command; m != nil {
-			pt.Commands = maps.Clone(pt.Commands)
-			if pt.Commands == nil {
-				pt.Commands = map[string]config.Command{}
-			}
-			if m.Delete {
-				delete(pt.Commands, m.Name)
-				// Post-processing that ran on it turns off: falling back to
-				// the default model would send transcripts to a cloud model
-				// the user never chose.
-				if pt.Provider == posttranscribe.ProviderCommand && pt.Model == m.Name {
-					pt.Provider, pt.Model, pt.Active = "", "", ""
-				}
-			} else {
-				argv, _ := splitLine(m.Line)
-				cmd := pt.Commands[m.Name]
-				cmd.Argv = argv
-				name := m.Name
-				if m.Rename != "" && m.Rename != m.Name {
-					delete(pt.Commands, m.Name)
-					name = m.Rename
-					// The post-processing model follows its command's new name.
-					if pt.Provider == posttranscribe.ProviderCommand && pt.Model == m.Name {
-						pt.Model = name
-					}
-				}
-				pt.Commands[name] = cmd
-				if m.New {
-					pt.Provider, pt.Model = posttranscribe.ProviderCommand, name
-				}
-			}
-		}
-		if c.Delete != nil {
-			pt.Profiles = maps.Clone(pt.Profiles)
-			delete(pt.Profiles, *c.Delete)
-			if pt.Active == *c.Delete {
-				pt.Active = ""
-			}
-		}
-		set := func(dst *string, v *string) {
-			if v != nil {
-				*dst = *v
-			}
-		}
-		if c.Hotkey != nil {
-			s.Hotkey = *c.Hotkey
-		}
-		if c.AutoPaste != nil {
-			s.AutoPaste = *c.AutoPaste
-		}
-		if c.AutoStart != nil {
-			s.AutoStart = *c.AutoStart
-		}
-		if c.SaveRecordings != nil {
-			s.SaveRecordings = *c.SaveRecordings
-		}
-		set(&s.Device, c.Device)
-		set(&s.Provider, c.Provider)
-		set(&s.Model, c.Model)
-		set(&s.Language, c.Language)
-		set(&s.PostTranscribe.Active, c.PostActive)
-		set(&s.PostTranscribe.Provider, c.PostProvider)
-		set(&s.PostTranscribe.Model, c.PostModel)
-	})
-	// The tray that started this process reads this line and reloads.
-	fmt.Println("changed")
-}
-
-// profileSource is the profile a new one starts from: CopyFrom, or with
-// none (no profiles left) zee's default "clean" profile.
-func profileSource(ps map[string]config.Profile, from string) config.Profile {
-	if p, ok := ps[from]; ok && from != "" {
-		return p
-	}
-	ds := posttranscribe.Defaults()
-	if p, ok := ds["clean"]; ok {
-		return p
-	}
-	for _, n := range slices.Sorted(maps.Keys(ds)) {
-		return ds[n]
-	}
-	return config.Profile{}
-}
-
-// recolor gives each profile whose colour is not in the palette (unset, or
-// from an earlier palette) a new one. Colour is automatic: the user never
-// picks it.
-func recolor() {
-	pt := config.Get().PostTranscribe
-	if !slices.ContainsFunc(slices.Collect(maps.Values(pt.Profiles)), offPalette) {
-		return
-	}
-	config.Update(func(s *config.Settings) {
-		ps := maps.Clone(s.PostTranscribe.Profiles)
-		for _, n := range slices.Sorted(maps.Keys(ps)) {
-			if p := ps[n]; offPalette(p) {
-				p.Color = ""
-				ps[n] = p
-				p.Color = overlay.PickTagColor(profileColors(ps))
-				ps[n] = p
-			}
-		}
-		s.PostTranscribe.Profiles = ps
-	})
-	fmt.Println("changed")
-}
-
-func offPalette(p config.Profile) bool {
-	return !slices.ContainsFunc(overlay.TagColors, func(c string) bool { return strings.EqualFold(c, p.Color) })
-}
-
-func profileColors(ps map[string]config.Profile) []string {
-	var cs []string
-	for _, p := range ps {
-		cs = append(cs, p.Color)
-	}
-	return cs
 }
 
 // audioCtx lists the microphones; opened once. The page's requests are
@@ -580,73 +431,6 @@ func mics() []string {
 	return names
 }
 
-// splitLine splits a command line into argv as a shell does for words:
-// spaces separate them, and '…', "…" and a backslash keep a space inside
-// one. No shell runs it, so $VAR, | and > are plain text.
-func splitLine(line string) ([]string, error) {
-	var argv []string
-	var word strings.Builder
-	inWord, quote := false, rune(0)
-	rs := []rune(line)
-	for i := 0; i < len(rs); i++ {
-		r := rs[i]
-		switch {
-		case quote == '\'' && r == '\'', quote == '"' && r == '"':
-			quote = 0
-		case quote == '\'':
-			word.WriteRune(r)
-		case r == '\\' && quote != '\'' && i+1 < len(rs):
-			i++
-			word.WriteRune(rs[i])
-			inWord = true
-		case quote == '"':
-			word.WriteRune(r)
-		case r == '\'' || r == '"':
-			quote, inWord = r, true
-		case r == ' ' || r == '\t' || r == '\n':
-			if inWord {
-				argv = append(argv, word.String())
-				word.Reset()
-				inWord = false
-			}
-		default:
-			word.WriteRune(r)
-			inWord = true
-		}
-	}
-	if quote != 0 {
-		return nil, fmt.Errorf("A %c quote is not closed.", quote)
-	}
-	if inWord {
-		argv = append(argv, word.String())
-	}
-	if len(argv) == 0 {
-		return nil, errors.New("The command is empty.")
-	}
-	return argv, nil
-}
-
-// joinLine is argv as text that splitLine reads back the same: a word with
-// a space or a quote in it goes in single quotes, and each --flag after the
-// program starts a new, indented line, so a long command reads as a list.
-func joinLine(argv []string) string {
-	var b strings.Builder
-	for i, a := range argv {
-		if a == "" || strings.ContainsAny(a, " \t\n'\"\\") {
-			a = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
-		}
-		switch {
-		case i == 0:
-		case strings.HasPrefix(a, "--"):
-			b.WriteString("\n  ")
-		default:
-			b.WriteString(" ")
-		}
-		b.WriteString(a)
-	}
-	return b.String()
-}
-
 // testSample is what Test sends through a command: filler and a doubled
 // word, so a working command visibly changes it.
 const testSample = "um so this is uh a quick test of the the post processing command"
@@ -663,7 +447,7 @@ type testResult struct {
 // first one, when post-processing is off or Auto) as zee would. With a line
 // it runs that command line, saved or not; without, the saved model.
 func testEngine(line *string) testResult {
-	pt, _ := posttranscribe.Normalize(config.Get().PostTranscribe)
+	pt, _ := posttranscribe.Normalize(cfg().PostTranscribe)
 	names := posttranscribe.Profiles(pt)
 	if _, ok := pt.Profiles[pt.Active]; !ok || pt.Active == posttranscribe.Auto {
 		if len(names) == 0 {
@@ -676,7 +460,7 @@ func testEngine(line *string) testResult {
 	}
 	r := testResult{Profile: pt.Active}
 	if line != nil {
-		argv, err := splitLine(*line)
+		argv, err := settings.SplitLine(*line)
 		if err != nil {
 			r.Error = err.Error()
 			return r
@@ -815,23 +599,18 @@ func api() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(current())
 	})
+	// A change goes to zee, which saves it; the page then shows what zee
+	// saved, which may differ (a hotkey it could not register stays as it was).
 	mux.HandleFunc("POST /api/change", func(w http.ResponseWriter, r *http.Request) {
-		var c change
+		var c settings.Change
 		err := json.NewDecoder(r.Body).Decode(&c)
 		if err == nil {
-			err = check(c)
+			err = zee.send(c)
 		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if k := c.Key; k != nil {
-			if err := config.SetAPIKey(k.Provider, strings.TrimSpace(k.Value)); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-		}
-		apply(c)
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(current())
 	})
@@ -884,7 +663,7 @@ func api() http.Handler {
 }
 
 func main() {
-	fromZee := flag.Bool("from-zee", false, "quit when zee, which opened this window, quits (stdin closes)")
+	fromZee := flag.Bool("from-zee", false, "zee opened this window: it talks to zee on stdin and stdout, and quits when zee does (required)")
 	flag.StringVar(&logDirFlag, "logdir", "", "zee's log folder (zee passes it)")
 	flag.Func("pin", "name=value: a setting zee's command line set for this run (zee passes it)", func(s string) error {
 		k, v, ok := strings.Cut(s, "=")
@@ -895,11 +674,10 @@ func main() {
 		return nil
 	})
 	flag.Parse()
-	if err := config.Load(); err != nil {
-		fmt.Fprintln(os.Stderr, "zee-settings:", err)
-		os.Exit(1)
+	if !*fromZee {
+		fmt.Fprintln(os.Stderr, "zee-settings: zee opens this window (tray → Settings…); it does not run on its own")
+		os.Exit(2)
 	}
-	recolor()
 	icon, _ := assets.ReadFile("icon.png")
 	var win *application.WebviewWindow
 	app := application.New(application.Options{
@@ -955,14 +733,9 @@ func main() {
 			}
 		}()
 	})
-	// Opened by zee: its stdin is a pipe from zee, which closes when zee
-	// quits, and the window goes with it.
-	if *fromZee {
-		go func() {
-			io.Copy(io.Discard, os.Stdin)
-			app.Quit()
-		}()
-	}
+	// stdin is a pipe from zee, which closes when zee quits, and the window
+	// goes with it.
+	zee = connect(os.Stdin, os.Stdout, app.Quit)
 	if err := app.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "zee-settings:", err)
 		os.Exit(1)

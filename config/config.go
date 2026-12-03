@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -92,8 +93,8 @@ var (
 	current Settings
 	// loadFailed is set while config.json is there but did not read or parse
 	// at startup: the live settings are the defaults standing in for it, and
-	// Update does not save, so no change made meanwhile writes them over the
-	// user's file. A good Load or Reload clears it.
+	// Update and Save do not save, so no change made meanwhile writes them
+	// over the user's file. A good Load clears it.
 	loadFailed bool
 	dir        string
 	defaults   = Settings{
@@ -103,7 +104,7 @@ var (
 	}
 )
 
-// dirMu guards dir on its own lock (not mu): reload() runs under mu and calls
+// dirMu guards dir on its own lock (not mu): Load runs under mu and calls
 // Dir() via settingsPath(), so sharing mu would deadlock.
 var dirMu sync.Mutex
 
@@ -197,7 +198,7 @@ func IsAppBundle() bool {
 // Load reads config.json into the live settings. A missing file is the
 // defaults. A file that does not parse also leaves the defaults live, and is
 // returned as an error, and no save writes them over the user's file until
-// a Reload succeeds.
+// a Load succeeds (the next start).
 func Load() error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -233,29 +234,6 @@ func Get() Settings {
 	return s
 }
 
-// Reload re-reads config.json into the live settings: zee calls it after each
-// save in the settings window (there is deliberately no file watcher). Read +
-// compare + swap all happen under the lock, serialized with Update, so a
-// concurrent save can't be overwritten by stale file contents. A missing or
-// corrupt file leaves the live settings untouched and is returned as an error
-// for the UI to show; the next save then writes them over it (a hand edit is
-// the user's risk, see CLAUDE.md).
-func Reload() (Settings, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	data, err := os.ReadFile(settingsPath())
-	if err != nil {
-		return current, err
-	}
-	s := defaults
-	if err := json.Unmarshal(data, &s); err != nil {
-		return current, fmt.Errorf("invalid config.json: %w", err)
-	}
-	current = s
-	loadFailed = false
-	return s, nil
-}
-
 func Update(fn func(*Settings)) {
 	mu.Lock()
 	fn(&current)
@@ -273,50 +251,71 @@ func Update(fn func(*Settings)) {
 	mu.Lock()
 	s := current
 	mu.Unlock()
-	save(s)
+	if err := save(s); err != nil {
+		log.Warnf("settings: %v", err)
+	}
+}
+
+// errNotLoaded is Save's error while config.json did not load at start.
+var errNotLoaded = errors.New("config.json did not load when zee started, so it is not saved over: fix it and restart zee")
+
+// Save makes s the live settings and writes config.json, and reports why
+// the file was not written: it did not load at start (see Load), or the
+// write failed. zee saves each change from the settings window this way, as
+// one write.
+func Save(s Settings) error {
+	mu.Lock()
+	current = s
+	failed := loadFailed
+	mu.Unlock()
+	if failed {
+		return errNotLoaded
+	}
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	mu.Lock()
+	s = current
+	mu.Unlock()
+	return save(s)
 }
 
 // fileNote is the warning at the top of config.json: the file is zee's own
-// state, and a hand edit is lost when a save in the settings window writes
-// over it (an accepted risk; see CLAUDE.md).
-const fileNote = "zee's own settings, written by the settings window (Settings…) and `zee setup`. Not designed for editing by hand: zee reads it at start and after each save in the window, and a save in the window can write over your edit. Use at your own risk."
+// state, and a hand edit is lost when zee next saves over it (an accepted
+// risk; see CLAUDE.md).
+const fileNote = "zee's own settings, written by zee (for its settings window, Settings…) and `zee setup`. Not designed for editing by hand: zee reads it only at start, and its next save writes over your edit. Use at your own risk."
 
-func save(s Settings) {
+func save(s Settings) error {
 	s.Note = fileNote
 	d := Dir()
 	if err := os.MkdirAll(d, 0755); err != nil {
-		log.Warnf("settings: create dir: %v", err)
-		return
+		return fmt.Errorf("create dir: %w", err)
 	}
 
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
-		log.Warnf("settings: marshal: %v", err)
-		return
+		return fmt.Errorf("marshal: %w", err)
 	}
 	data = append(data, '\n')
 
 	tmp, err := os.CreateTemp(d, ".config-*.json")
 	if err != nil {
-		log.Warnf("settings: create temp: %v", err)
-		return
+		return fmt.Errorf("create temp: %w", err)
 	}
 	tmpPath := tmp.Name()
 
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		os.Remove(tmpPath)
-		log.Warnf("settings: write temp: %v", err)
-		return
+		return fmt.Errorf("write temp: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(tmpPath)
-		log.Warnf("settings: close temp: %v", err)
-		return
+		return fmt.Errorf("close temp: %w", err)
 	}
 
 	if err := os.Rename(tmpPath, settingsPath()); err != nil {
 		os.Remove(tmpPath)
-		log.Warnf("settings: rename: %v", err)
+		return fmt.Errorf("rename: %w", err)
 	}
+	return nil
 }

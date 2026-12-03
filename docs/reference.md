@@ -49,7 +49,7 @@ app):
 
 | File | Contents |
 |---|---|
-| `config.json` | Settings: provider, model, device, hotkey, language, auto-paste, post-transcribe. zee's own state, written by the settings window (tray → **Settings…**) and `zee setup`. zee reads it at start and after each save in the window; edit it by hand at your own risk — a save in the window can write over your edit |
+| `config.json` | Settings: provider, model, device, hotkey, language, auto-paste, post-transcribe. zee's own state, written by zee (for the settings window, tray → **Settings…**) and `zee setup`. zee reads it only at start; edit it by hand at your own risk — zee's next save writes over your edit |
 | `credentials.json` | Per-provider API keys, mode 0600. Environment variables are *not* read |
 | `hints.txt` | Vocabulary hints fed to the model |
 | `samples/` | Recordings saved from the tray, plus auto-saved failures |

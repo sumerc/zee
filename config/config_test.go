@@ -147,43 +147,6 @@ func TestSettingsConcurrent(t *testing.T) {
 	wg.Wait()
 }
 
-func TestReloadExternalEdits(t *testing.T) {
-	d := t.TempDir()
-	SetDir(d)
-	if err := Load(); err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	Update(func(s *Settings) { s.Language = "en" }) // create the file
-
-	// An external write (what the settings window does) must swap the
-	// in-memory settings on Reload.
-	data := []byte(`{"language": "fr", "auto_paste": false}`)
-	if err := os.WriteFile(filepath.Join(d, "config.json"), data, 0644); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	s, err := Reload()
-	if err != nil {
-		t.Fatalf("Reload: %v", err)
-	}
-	if s.Language != "fr" || s.AutoPaste {
-		t.Fatalf("reloaded settings = %+v, want language fr, auto_paste false", s)
-	}
-	if got := Get().Language; got != "fr" {
-		t.Fatalf("Get().Language = %q after reload, want fr", got)
-	}
-
-	// A corrupt file must error and leave the live settings untouched.
-	if err := os.WriteFile(filepath.Join(d, "config.json"), []byte("{nope"), 0644); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	if _, err := Reload(); err == nil {
-		t.Fatal("Reload on corrupt file: want error, got nil")
-	}
-	if got := Get().Language; got != "fr" {
-		t.Fatalf("Get().Language = %q after failed reload, want fr (untouched)", got)
-	}
-}
-
 // TestEmptyProfilesPersist: a config with every profile deleted reads back
 // empty, not absent, so the defaults are not seeded again.
 func TestEmptyProfilesPersist(t *testing.T) {
@@ -201,8 +164,8 @@ func TestEmptyProfilesPersist(t *testing.T) {
 }
 
 // TestCorruptFileNotSavedOver: after a Load that fails to parse, a setting
-// change must not write the defaults over the user's file; once the file is
-// fixed and reloaded, changes save again.
+// change must not write the defaults over the user's file, and Save says
+// so; once the file is fixed and loaded again, changes save again.
 func TestCorruptFileNotSavedOver(t *testing.T) {
 	d := t.TempDir()
 	SetDir(d)
@@ -215,6 +178,11 @@ func TestCorruptFileNotSavedOver(t *testing.T) {
 		t.Fatal("Load on corrupt file: want error, got nil")
 	}
 	Update(func(s *Settings) { s.Device = "Blue Yeti" })
+	s := Get()
+	s.Language = "de"
+	if err := Save(s); err == nil {
+		t.Error("Save over a file that did not load: no error")
+	}
 	if got, _ := os.ReadFile(path); string(got) != string(bad) {
 		t.Fatalf("corrupt config.json was saved over: %q", got)
 	}
@@ -222,15 +190,19 @@ func TestCorruptFileNotSavedOver(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"language": "fr"}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Reload(); err != nil {
-		t.Fatalf("Reload: %v", err)
+	if err := Load(); err != nil {
+		t.Fatalf("Load: %v", err)
 	}
-	Update(func(s *Settings) { s.Device = "Blue Yeti" })
+	s = Get()
+	s.Device = "Blue Yeti"
+	if err := Save(s); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
 	if err := Load(); err != nil {
 		t.Fatalf("Load after save: %v", err)
 	}
 	if s := Get(); s.Device != "Blue Yeti" || s.Language != "fr" {
-		t.Fatalf("after Reload, Update did not save: %+v", s)
+		t.Fatalf("after a good Load, Save did not save: %+v", s)
 	}
 }
 

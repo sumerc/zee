@@ -1,17 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"zee/config"
-	"zee/overlay"
+	"zee/hotkey"
+	"zee/settings"
 )
 
 // post sends one change to the API and returns the status and body.
@@ -22,80 +24,73 @@ func post(t *testing.T, body string) (int, string) {
 	return w.Code, w.Body.String()
 }
 
-// TestProfileEdits: a new profile is saved, a bad one is refused with a
-// reason, an edit keeps the profile's apps, and a delete of the active
-// profile turns post-transcribe off.
-func TestProfileEdits(t *testing.T) {
-	t.Setenv("ZEE_CONFIG_DIR", t.TempDir())
+// fakeZee stands in for zee on the window's pipe: it sends s, then applies
+// each change as zee does (settings.Apply, then run for what the engine
+// corrects) and answers with the result.
+func fakeZee(t *testing.T, s config.Settings, run func(*config.Settings)) {
+	reqR, reqW := io.Pipe() // window → zee
+	repR, repW := io.Pipe() // zee → window
+	zee = connect(repR, reqW, func() {})
+	go func() {
+		enc := json.NewEncoder(repW)
+		enc.Encode(settings.Reply{Settings: s})
+		sc := bufio.NewScanner(reqR)
+		for sc.Scan() {
+			var req settings.Request
+			json.Unmarshal(sc.Bytes(), &req)
+			r := settings.Reply{ID: req.ID}
+			next := s
+			if err := settings.Apply(&next, req.Change); err != nil {
+				r.Err = err.Error()
+			} else {
+				if run != nil {
+					run(&next)
+				}
+				s = next
+			}
+			r.Settings = s
+			enc.Encode(r)
+		}
+	}()
+	t.Cleanup(func() { repW.Close(); reqR.Close() })
+}
+
+// TestChangeGoesToZee: a change goes to zee and the page shows what zee
+// saved, write-back included; the window writes no config.json, and a
+// refused change comes back as the page's error.
+func TestChangeGoesToZee(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ZEE_CONFIG_DIR", dir)
 	config.SetDir("")
-	if err := config.Load(); err != nil {
-		t.Fatal(err)
-	}
+	keep := hotkey.Combo{Mods: []string{"ctrl"}, Key: 2, Label: "kept"}
+	fakeZee(t, config.Settings{Hotkey: keep}, func(s *config.Settings) {
+		s.Hotkey = keep // zee could not register the new one
+	})
 
-	if code, body := post(t, `{"profile":{"name":"terse","new":true,"copy_from":"clean","prompt":"Be terse. {{.Language}}"}}`); code != 200 {
-		t.Fatalf("new profile: %d %s", code, body)
+	code, body := post(t, `{"hotkey":{"mods":["alt"],"key":4,"label":"new"},"auto_paste":true}`)
+	var st state
+	if err := json.Unmarshal([]byte(body), &st); code != 200 || err != nil {
+		t.Fatalf("change: %d %s", code, body)
 	}
-	for body, want := range map[string]string{
-		`{"profile":{"name":"terse","new":true,"prompt":"x"}}`:      "exists",
-		`{"profile":{"name":"copy","new":true,"copy_from":"nope"}}`: "copy the prompt from",
-		`{"profile":{"name":"auto","new":true,"prompt":"x"}}`:       "Auto mode",
-		`{"profile":{"name":" ","new":true,"prompt":"x"}}`:          "empty",
-		`{"profile":{"name":"bad","new":true,"prompt":"{{.X}}"}}`:   "variables",
-		`{"profile":{"name":"gone","prompt":"x"}}`:                  "No profile",
-	} {
-		if code, got := post(t, body); code != 400 || !strings.Contains(got, want) {
-			t.Errorf("%s: %d %q, want 400 with %q", body, code, got, want)
-		}
+	if !st.AutoPaste || st.Hotkey.Label != "kept" {
+		t.Errorf("shown: auto_paste %v, hotkey %q; want zee's: true, kept", st.AutoPaste, st.Hotkey.Label)
 	}
-
-	if c := config.Get().PostTranscribe.Profiles["terse"].Color; !slices.Contains(overlay.TagColors, c) {
-		t.Errorf("new profile colour %q is not a tag colour", c)
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Errorf("the window wrote %v", left)
 	}
-	post(t, `{"profile":{"name":"terse","applications":["slack"," "]},"post_active":"terse"}`)
-	post(t, `{"profile":{"name":"terse","prompt":"Be very terse.","description":"short"}}`)
-	p := config.Get().PostTranscribe.Profiles["terse"]
-	if p.Prompt != "Be very terse." || p.Description != "short" || !slices.Equal(p.Applications, []string{"slack"}) {
-		t.Errorf("after edit: %+v", p)
-	}
-
-	// A copy keeps the prompt but not the apps: "brief" sorts before "terse"
-	// and would win every app terse has.
-	post(t, `{"profile":{"name":"brief","new":true,"copy_from":"terse"}}`)
-	if b := config.Get().PostTranscribe.Profiles["brief"]; b.Prompt != "Be very terse." || len(b.Applications) != 0 {
-		t.Errorf("copy: %+v, want terse's prompt and no apps", b)
-	}
-
-	post(t, `{"delete":"terse"}`)
-	pt := config.Get().PostTranscribe
-	if _, ok := pt.Profiles["terse"]; ok || pt.Active != "" {
-		t.Errorf("after delete: active %q, profiles %v", pt.Active, pt.Profiles)
+	if code, body := post(t, `{"profile":{"name":"gone","prompt":"x"}}`); code != 400 || !strings.Contains(body, "No profile") {
+		t.Errorf("refused change: %d %q, want 400 with zee's reason", code, body)
 	}
 }
 
-// TestCommandLine: the note for a command shows what runs, not the env
-// wrapper in front of it.
-func TestCommandLine(t *testing.T) {
-	for argv, want := range map[string]string{
-		"env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR claude -p --model claude-haiku-5-5 --system-prompt {{prompt}}": "claude -p --model claude-haiku-5-5 --system-prompt <prompt>",
-		"/usr/bin/env FOO=1 -i codex exec":    "codex exec",
-		"/opt/homebrew/bin/llm -s {{prompt}}": "llm -s <prompt>",
-		"env -u X":                            "",
-	} {
-		if got := commandLine(strings.Fields(argv)); got != want {
-			t.Errorf("%s: %q, want %q", argv, got, want)
-		}
-	}
-}
-
-// TestKeys: a key is saved and removed, the page only ever sees whether it is
-// set, and an unreadable credentials.json is never written over.
+// TestKeys: a key goes through zee to credentials.json, the page only ever
+// sees whether it is set, and an unreadable credentials.json is never
+// written over.
 func TestKeys(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ZEE_CONFIG_DIR", dir)
 	config.SetDir("")
-	if err := config.Load(); err != nil {
-		t.Fatal(err)
-	}
+	fakeZee(t, config.Settings{}, nil)
 	set := func(body string) bool {
 		var st state
 		if err := json.Unmarshal([]byte(body), &st); err != nil {
@@ -143,60 +138,39 @@ func TestKeys(t *testing.T) {
 	}
 }
 
-// TestCommandEdits: a command line splits as a shell would and joins back
-// the same; a new command becomes the model, and deleting it resets the model.
-func TestCommandEdits(t *testing.T) {
+// TestTestEngine: Test runs a command line, saved or not, through the
+// settings zee sent.
+func TestTestEngine(t *testing.T) {
 	t.Setenv("ZEE_CONFIG_DIR", t.TempDir())
 	config.SetDir("")
-	if err := config.Load(); err != nil {
+	var s config.Settings
+	if err := settings.Apply(&s, settings.Change{Command: &settings.CommandEdit{Name: "echo", New: true, Line: "printf done"}}); err != nil {
 		t.Fatal(err)
 	}
-	argv := []string{"claude", "-p", "--system-prompt", "{{prompt}}", "it's a test", ""}
-	line := joinLine(argv)
-	if got, err := splitLine(line); err != nil || !slices.Equal(got, argv) {
-		t.Errorf("split(join) = %q, %v; want %q (line %s)", got, err, argv, line)
+	fakeZee(t, s, nil)
+	if r := testEngine(nil); r.Error != "" || r.Output != "done" || r.Path == "" {
+		t.Errorf("test the saved command: %+v", r)
 	}
-	if want := "claude -p\n  --system-prompt {{prompt}} 'it'\\''s a test' ''"; line != want {
-		t.Errorf("join = %q, want %q", line, want)
-	}
-	if _, err := splitLine(`llm "open`); err == nil {
-		t.Error("an open quote: no error")
-	}
-
-	if code, body := post(t, `{"command":{"name":"echo","new":true,"line":"printf done"}}`); code != 200 {
-		t.Fatalf("new command: %d %s", code, body)
-	}
-	pt := config.Get().PostTranscribe
-	if pt.Provider != "command" || pt.Model != "echo" || !slices.Equal(pt.Commands["echo"].Argv, []string{"printf", "done"}) {
-		t.Errorf("after new: %s/%s %v", pt.Provider, pt.Model, pt.Commands)
-	}
-	// A rename takes the selected model with it.
-	if code, body := post(t, `{"command":{"name":"echo","rename":"echo2","line":"printf done"}}`); code != 200 {
-		t.Fatalf("rename: %d %s", code, body)
-	}
-	if pt = config.Get().PostTranscribe; pt.Model != "echo2" || pt.Commands["echo"].Argv != nil || pt.Commands["echo2"].Argv == nil {
-		t.Errorf("after rename: %s %v", pt.Model, pt.Commands)
-	}
-	if code, _ := post(t, `{"command":{"name":"echo2","rename":"echo2","line":"y"}}`); code != 200 {
-		t.Errorf("rename to itself: %d, want 200", code)
-	}
-	post(t, `{"command":{"name":"echo2","rename":"echo","line":"printf done"}}`)
-	if code, _ := post(t, `{"command":{"name":"echo","new":true,"line":"x"}}`); code != 400 {
-		t.Errorf("duplicate name: %d, want 400", code)
-	}
-
-	if r := testEngine(ptr("printf done")); r.Error != "" || r.Output != "done" || r.Path == "" {
+	if r := testEngine(ptr("printf other")); r.Error != "" || r.Output != "other" {
 		t.Errorf("test printf: %+v", r)
 	}
 	if r := testEngine(ptr("no-such-program-zee")); !strings.Contains(r.Error, "not found") {
 		t.Errorf("test missing program: %+v", r)
 	}
+}
 
-	post(t, `{"post_active":"clean"}`)
-	post(t, `{"command":{"name":"echo","delete":true}}`)
-	pt = config.Get().PostTranscribe
-	if _, ok := pt.Commands["echo"]; ok || pt.Provider == "command" || pt.Active != "" {
-		t.Errorf("after delete: %s/%s %v", pt.Provider, pt.Model, pt.Commands)
+// TestCommandLine: the note for a command shows what runs, not the env
+// wrapper in front of it.
+func TestCommandLine(t *testing.T) {
+	for argv, want := range map[string]string{
+		"env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR claude -p --model claude-haiku-5-5 --system-prompt {{prompt}}": "claude -p --model claude-haiku-5-5 --system-prompt <prompt>",
+		"/usr/bin/env FOO=1 -i codex exec":    "codex exec",
+		"/opt/homebrew/bin/llm -s {{prompt}}": "llm -s <prompt>",
+		"env -u X":                            "",
+	} {
+		if got := commandLine(strings.Fields(argv)); got != want {
+			t.Errorf("%s: %q, want %q", argv, got, want)
+		}
 	}
 }
 
