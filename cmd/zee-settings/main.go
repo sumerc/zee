@@ -5,7 +5,6 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/json"
@@ -20,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -709,39 +709,31 @@ func testEngine(line *string) testResult {
 }
 
 // dl is one model download as the page sees it. Err is set when it failed;
-// a failed download stays listed until it is retried or dismissed.
+// a failed download stays listed until it is retried or dismissed. The
+// download itself is localmodel's: the window only reads it and stops it.
 type dl struct {
 	Done  int64  `json:"done"`
 	Total int64  `json:"total"`
 	Err   string `json:"err"`
-
-	cancel context.CancelFunc
 }
 
-// dls are the downloads that run or failed, by local model ID. onIdle runs
-// when the last running one ends: the window may be hidden and waiting.
-var (
-	dlMu   sync.Mutex
-	dls    = map[string]*dl{}
-	onIdle func()
-)
-
+// downloads are the downloads that run or failed, by local model ID.
 func downloads() map[string]dl {
-	dlMu.Lock()
-	defer dlMu.Unlock()
 	out := map[string]dl{}
-	for id, d := range dls {
-		out[id] = dl{Done: d.Done, Total: d.Total, Err: d.Err}
+	for id, s := range localmodel.Downloads() {
+		d := dl{Done: s.Done, Total: s.Total}
+		if s.Err != nil {
+			d.Err = s.Err.Error()
+		}
+		out[id] = d
 	}
 	return out
 }
 
 // running reports whether a download is in progress.
 func running() bool {
-	dlMu.Lock()
-	defer dlMu.Unlock()
-	for _, d := range dls {
-		if d.Err == "" {
+	for _, d := range localmodel.Downloads() {
+		if d.Err == nil {
 			return true
 		}
 	}
@@ -756,49 +748,8 @@ func download(id string) error {
 	if !ok {
 		return fmt.Errorf("No local model %q.", id)
 	}
-	dlMu.Lock()
-	if d := dls[id]; d != nil && d.Err == "" {
-		dlMu.Unlock()
-		return nil // already running
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	d := &dl{Total: m.SizeBytes, cancel: cancel}
-	dls[id] = d
-	dlMu.Unlock()
-	go func() {
-		err := localmodel.DownloadContext(ctx, m, func(f float64) {
-			dlMu.Lock()
-			d.Done = int64(f * float64(m.SizeBytes))
-			dlMu.Unlock()
-		})
-		failed := err != nil && ctx.Err() == nil
-		if failed {
-			log.Errorf("model download: %v", err)
-		}
-		dlMu.Lock()
-		if dls[id] == d { // not cancelled and started again
-			if failed {
-				d.Err = err.Error()
-			} else {
-				delete(dls, id)
-			}
-		}
-		dlMu.Unlock()
-		if !running() && onIdle != nil {
-			onIdle()
-		}
-	}()
+	localmodel.Start(m)
 	return nil
-}
-
-// stopDownload cancels a running download, or forgets a failed one.
-func stopDownload(id string) {
-	dlMu.Lock()
-	defer dlMu.Unlock()
-	if d := dls[id]; d != nil {
-		d.cancel()
-		delete(dls, id)
-	}
 }
 
 // pinFlags are the settings a zee flag can pin, with that flag.
@@ -909,7 +860,7 @@ func api() http.Handler {
 			return
 		}
 		if req.Cancel {
-			stopDownload(req.ID)
+			localmodel.Stop(req.ID)
 		} else if err := download(req.ID); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -983,11 +934,26 @@ func main() {
 	})
 	// Closing the window while a model downloads only hides it: the download
 	// goes on. When it ends, the window comes back to show how it went.
+	var waiting atomic.Bool
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if running() {
-			e.Cancel()
-			win.Hide()
+		if !running() {
+			return
 		}
+		e.Cancel()
+		win.Hide()
+		if waiting.Swap(true) {
+			return
+		}
+		go func() {
+			defer waiting.Store(false)
+			for running() {
+				time.Sleep(time.Second)
+			}
+			if !win.IsVisible() {
+				win.Show()
+				win.Focus()
+			}
+		}()
 	})
 	// Opened by zee: its stdin is a pipe from zee, which closes when zee
 	// quits, and the window goes with it.
@@ -996,12 +962,6 @@ func main() {
 			io.Copy(io.Discard, os.Stdin)
 			app.Quit()
 		}()
-	}
-	onIdle = func() {
-		if !win.IsVisible() {
-			win.Show()
-			win.Focus()
-		}
 	}
 	if err := app.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "zee-settings:", err)

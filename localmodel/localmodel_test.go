@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -36,8 +37,36 @@ func TestSourceURL(t *testing.T) {
 	}
 }
 
-// TestDownloadCancel: a cancelled download returns ctx's error, leaves no
-// model, and keeps its .part file to resume from.
+// testData is a model file of n bytes, with its SHA256.
+func testData(n int) ([]byte, string) {
+	data := make([]byte, n)
+	for i := range data {
+		data[i] = byte(i * 7)
+	}
+	sum := sha256.Sum256(data)
+	return data, hex.EncodeToString(sum[:])
+}
+
+// serveData serves data with Range support; t ends the server.
+func serveData(t *testing.T, data []byte) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "x.gguf", time.Time{}, bytes.NewReader(data))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// partSize is the size of m's .part file, -1 when there is none.
+func partSize(m Model) int64 {
+	fi, err := os.Stat(partPath(m))
+	if err != nil {
+		return -1
+	}
+	return fi.Size()
+}
+
+// TestDownloadCancel: a stopped download ends with ctx's error, is no longer
+// listed, leaves no model, and keeps its .part file to resume from.
 func TestDownloadCancel(t *testing.T) {
 	started := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,11 +78,16 @@ func TestDownloadCancel(t *testing.T) {
 	defer srv.Close()
 	dir := t.TempDir()
 	t.Setenv("ZEE_MODELS_DIR", dir)
-	m := Model{Filename: "x.gguf", SizeBytes: 1 << 20, Source: srv.URL}
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() { <-started; cancel() }()
-	if err := DownloadContext(ctx, m, nil); !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v, want context.Canceled", err)
+	m := Model{ID: "cancel", Filename: "x.gguf", SizeBytes: 1 << 20, Source: srv.URL}
+	j := start(m)
+	<-started
+	Stop(m.ID)
+	<-j.done
+	if !errors.Is(j.err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", j.err)
+	}
+	if _, listed := Downloads()[m.ID]; listed {
+		t.Error("a stopped download is still listed")
 	}
 	if Present(m) {
 		t.Fatal("model present after a cancel")
@@ -63,15 +97,120 @@ func TestDownloadCancel(t *testing.T) {
 	}
 }
 
+// TestCancelThenResume: Resume right after Cancel, while the stopped
+// download still holds its file, waits for it instead of failing as
+// "downloading in another window", and shows what is on disk at once, not 0.
+func TestCancelThenResume(t *testing.T) {
+	data, sum := testData(3*resumeOverlap + 12345)
+	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
+	m := Model{ID: "resume-quick", Filename: "x.gguf", SizeBytes: int64(len(data)), SHA256: sum, Source: serveData(t, data).URL}
+
+	// The stopped download: it still has its .part file open and locked.
+	have := 2 * resumeOverlap
+	f, err := os.OpenFile(partPath(m), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write(data[:have])
+	if err := lockFile(f); err != nil {
+		t.Fatal(err)
+	}
+	prev := &job{m: m, cancel: func() {}, done: make(chan struct{}), stopped: true}
+	jobsMu.Lock()
+	jobs[m.ID] = prev
+	jobsMu.Unlock()
+
+	j := start(m)
+	if st := Downloads()[m.ID]; st.Done != int64(have) {
+		t.Errorf("a resumed download shows %d bytes, want the %d on disk", st.Done, have)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if st := Downloads()[m.ID]; st.Err != nil {
+		t.Fatalf("resume while the stopped download holds the file: %v", st.Err)
+	}
+	f.Close()
+	close(prev.done)
+	<-j.done
+	if j.err != nil {
+		t.Fatalf("resume: %v", j.err)
+	}
+	if got, _ := os.ReadFile(Path(m)); !bytes.Equal(got, data) {
+		t.Error("the file differs from the source")
+	}
+}
+
+// TestFailedResumeKeepsPart: a resume that fails before the server sends
+// anything (HTTP 503, server gone) keeps every byte of the .part file.
+func TestFailedResumeKeepsPart(t *testing.T) {
+	data, sum := testData(3 * resumeOverlap)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+	}))
+	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
+	m := Model{ID: "resume-fail", Filename: "x.gguf", SizeBytes: int64(len(data)), SHA256: sum, Source: srv.URL}
+	have := int64(2*resumeOverlap + 100)
+	if err := os.WriteFile(partPath(m), data[:have], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, how := range []string{"503", "offline"} {
+		if how == "offline" {
+			srv.Close()
+		}
+		if err := Download(m, nil); err == nil {
+			t.Fatalf("%s: no error", how)
+		}
+		if got := partSize(m); got != have {
+			t.Errorf("%s: .part is %d bytes after the failed resume, want %d", how, got, have)
+		}
+	}
+	srv.Close()
+}
+
+// TestLockHeldThroughRename: the .part file stays locked until the model is
+// renamed into place, so a second downloader that opened it cannot lock it
+// and cut the finished model.
+func TestLockHeldThroughRename(t *testing.T) {
+	data, sum := testData(resumeOverlap + 10)
+	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
+	m := Model{ID: "rename", Filename: "x.gguf", SizeBytes: int64(len(data)), SHA256: sum, Source: serveData(t, data).URL}
+	// The second downloader opened the .part file the first one writes.
+	if err := os.WriteFile(partPath(m), data[:10], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.OpenFile(partPath(m), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	renamed := false
+	afterRename = func() {
+		renamed = true
+		if lockFile(second) == nil {
+			t.Error("the file is unlocked once renamed: a second downloader could cut it")
+		}
+	}
+	defer func() { afterRename = nil }()
+	if err := Download(m, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !renamed {
+		t.Fatal("afterRename did not run")
+	}
+	// A download started now leaves the model alone.
+	var got atomic.Int64
+	if err := download(context.Background(), m, &got); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(Path(m)); !bytes.Equal(b, data) {
+		t.Error("the model changed after a second download")
+	}
+}
+
 // TestDownloadResume: a download resumes from resumeOverlap before the end
 // of its .part file, so a bad tail is fetched again; a server that ignores
 // Range still gives the right file; a stale random-named temp file goes.
 func TestDownloadResume(t *testing.T) {
-	data := make([]byte, 3*resumeOverlap+12345)
-	for i := range data {
-		data[i] = byte(i * 7)
-	}
-	sum := sha256.Sum256(data)
+	data, sum := testData(3*resumeOverlap + 12345)
 	for _, ranges := range []bool{true, false} {
 		var gotRange string
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,7 +222,7 @@ func TestDownloadResume(t *testing.T) {
 		}))
 		dir := t.TempDir()
 		t.Setenv("ZEE_MODELS_DIR", dir)
-		m := Model{Filename: "x.gguf", SizeBytes: int64(len(data)), SHA256: hex.EncodeToString(sum[:]), Source: srv.URL}
+		m := Model{ID: "resume", Filename: "x.gguf", SizeBytes: int64(len(data)), SHA256: sum, Source: srv.URL}
 
 		// A stopped download: the first 2.5 overlaps, with a torn tail.
 		have := 2*resumeOverlap + resumeOverlap/2
@@ -98,7 +237,7 @@ func TestDownloadResume(t *testing.T) {
 		}
 
 		var last float64
-		if err := DownloadContext(context.Background(), m, func(f float64) { last = f }); err != nil {
+		if err := Download(m, func(f float64) { last = f }); err != nil {
 			t.Fatalf("ranges=%v: %v", ranges, err)
 		}
 		srv.Close()
