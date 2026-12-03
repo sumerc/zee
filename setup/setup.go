@@ -149,8 +149,8 @@ func Run() int {
 		return code
 	}
 	fmt.Println()
-	fmt.Println(bold("Everything here can be changed later: re-run `zee setup`, or edit"))
-	fmt.Println(bold("config.json from the tray (Settings → Edit Settings…) — edits apply live."))
+	fmt.Println(bold("Everything here can be changed later: re-run `zee setup`, or open"))
+	fmt.Println(bold("Settings… from the menu bar."))
 	fmt.Println(dim("Ctrl+C anytime — progress is saved."))
 
 	var r results
@@ -572,7 +572,7 @@ func stepAutoPaste(r *results) {
 	r.autoPaste = askYesNo("Will you use auto-paste? (types each transcription into the focused app)", config.Get().AutoPaste)
 	if !r.autoPaste {
 		r.axGranted = permissions.HasAccessibility()
-		fmt.Println("  Enable it later any time from the tray → Settings → Auto-paste.")
+		fmt.Println("  Enable it later any time in Settings… → General → Auto-paste.")
 		config.Update(func(s *config.Settings) { s.AutoPaste = false })
 		return
 	}
@@ -582,7 +582,7 @@ func stepAutoPaste(r *results) {
 		config.Update(func(s *config.Settings) { s.AutoPaste = true })
 		return
 	}
-	fmt.Println("  Auto-paste disabled; grant Accessibility and re-enable it from the tray.")
+	fmt.Println("  Auto-paste disabled; grant Accessibility and re-enable it in Settings… → General.")
 	r.autoPaste = false
 	config.Update(func(s *config.Settings) { s.AutoPaste = false })
 }
@@ -622,8 +622,8 @@ func ensureAccessibility(reason string) bool {
 // --- Post-transcribe (optional, local) ---
 
 // stepPostTranscribe offers the local post-transcribe model. install.sh does
-// not fetch it (it is large), so this and the tray's Post-Transcribe menu are
-// where a user opts in. Yes downloads it and turns the clean profile on, run
+// not fetch it (it is large), so this and the settings window's
+// Post-processing tab are where a user opts in. Yes downloads it and turns the clean profile on, run
 // on this Mac.
 func stepPostTranscribe() {
 	step(5, "Post-transcribe (optional)")
@@ -636,17 +636,17 @@ func stepPostTranscribe() {
 	local.Provider, local.Model = posttranscribe.ProviderLocal, ""
 	size, missing := posttranscribe.Missing(local)
 	if !missing && posttranscribe.Provider(config.Get().PostTranscribe) == posttranscribe.ProviderLocal {
-		fmt.Println("  " + tick() + " local model ready (Settings → Post-Transcribe in the tray)")
+		fmt.Println("  " + tick() + " local model ready (Settings… → Post-processing)")
 		return
 	}
 	fmt.Println("  Clean up each transcript on this Mac before it is pasted: misheard words,")
-	fmt.Println("  grammar and filler. Off by default; turn it off any time in the tray.")
+	fmt.Println("  grammar and filler. Off by default; turn it off any time in Settings… → Post-processing.")
 	q := "  Turn it on?"
 	if missing {
 		q = fmt.Sprintf("  Download the model (%s) and turn it on?", size)
 	}
 	if !askYesNo(q, false) {
-		fmt.Println("  Skipped — turn it on later from the tray: Settings → Post-Transcribe.")
+		fmt.Println("  Skipped — turn it on later in Settings… → Post-processing.")
 		return
 	}
 	if missing {
@@ -674,8 +674,8 @@ func stepPostTranscribe() {
 func stepProviders(r *results) {
 	step(4, "Transcription providers")
 	fmt.Println("  Configure as many as you like — each key is tested with real audio and")
-	fmt.Println("  stored in credentials.json. Change a key later from the tray:")
-	fmt.Println("  Settings → Edit Credentials… (re-run `zee setup` to add a tested provider).")
+	fmt.Println("  stored in credentials.json. Change a key later in Settings… → API keys")
+	fmt.Println("  (re-run `zee setup` to add a tested provider).")
 	providers := transcriber.Providers()
 	// tested marks providers proven with real audio this run: the tick in the
 	// menu means "verified", not merely "configured". The local engine used in
@@ -740,9 +740,9 @@ func stepProviders(r *results) {
 		}
 	}
 	// No "pick the active one" question: local is the default engine
-	// (Providers() puts it first) and the tray switches providers any time.
+	// (Providers() puts it first) and the settings window switches providers any time.
 	if ok, label := providerReady(); ok {
-		fmt.Printf("  Active provider: %s — switch any time from the tray menu.\n", label)
+		fmt.Printf("  Active provider: %s — switch any time in Settings… → Transcribe.\n", label)
 	} else {
 		fmt.Println("  No provider configured — Zee can't transcribe until one is (re-run `zee setup`).")
 	}
@@ -859,8 +859,7 @@ func summary(r results) int {
 	provOK, detail := providerReady()
 	report("provider", provOK, detail)
 
-	fmt.Println("\nChange any of this later: re-run `zee setup`, or tray → Settings →")
-	fmt.Println("Edit Settings… (config.json edits apply live) / Edit Credentials… (API keys).")
+	fmt.Println("\nChange any of this later: re-run `zee setup`, or open Settings… from the menu bar.")
 
 	// Mic is the only hard requirement; the rest are warnings.
 	if !r.micGranted {

@@ -30,6 +30,9 @@ type Settings struct {
 	// TailWaitMs keeps the mic open this many ms after the hotkey is released so
 	// a fast keyup doesn't clip the last word. 0 disables the wait.
 	TailWaitMs int `json:"tail_wait_ms"`
+	// SaveRecordings keeps each clip's audio and transcript under the log
+	// directory's recordings/, as the -debug-transcribe flag does.
+	SaveRecordings bool `json:"save_recordings"`
 	// PostTranscribe rewrites each transcript with an LLM before it is pasted
 	// (see the posttranscribe package). Off unless Active names a profile.
 	PostTranscribe PostTranscribe `json:"post_transcribe"`
@@ -38,9 +41,12 @@ type Settings struct {
 // PostTranscribe is the post_transcribe block of config.json. Active picks a
 // profile by name from Profiles; "" is off.
 type PostTranscribe struct {
-	Active   string `json:"active"`
-	Provider string `json:"provider,omitempty"` // "groq" (the default) or "local"
-	Model    string `json:"model,omitempty"`    // "" = the provider's default
+	Active   string `json:"active"`             // a profile name, "auto" (picked per app), or "" (off)
+	Provider string `json:"provider,omitempty"` // "groq" (the default), "openai", "local" or "command"
+	Model    string `json:"model,omitempty"`    // "" = the provider's default; a Commands name for "command"
+	// Commands are the programs the "command" provider can run, by name. No
+	// omitempty, as Profiles: deleting every command must not seed them again.
+	Commands map[string]Command `json:"commands"`
 	// Profiles has no omitempty: an empty map is the user deleting every
 	// profile, and must not read back as absent (which seeds the defaults).
 	Profiles map[string]Profile `json:"profiles"`
@@ -48,6 +54,13 @@ type PostTranscribe struct {
 	// colour); posttranscribe.Normalize folds them into Profiles once.
 	Prompts map[string]string `json:"prompts,omitempty"`
 	Colors  map[string]string `json:"colors,omitempty"`
+}
+
+// Command is a program the rewrite runs: Argv with "{{prompt}}" replaced by
+// the profile's prompt, the transcript on stdin, the rewrite read from stdout.
+type Command struct {
+	Argv     []string `json:"argv"`
+	TimeoutS int      `json:"timeout_s,omitempty"` // 0 = posttranscribe.DefaultCommandTimeout
 }
 
 // Profile is one post-transcribe profile: the whole system prompt, a template
@@ -58,6 +71,9 @@ type Profile struct {
 	// Color is "#RRGGBB". zee fills one in the first time the profile is used,
 	// so it stays the same from then on.
 	Color string `json:"color,omitempty"`
+	// Applications are words that pick this profile in Auto mode: one found
+	// in the focused app's name or bundle ID, ignoring case.
+	Applications []string `json:"applications,omitempty"`
 }
 
 const settingsFile = "config.json"
@@ -147,8 +163,8 @@ func settingsPath() string {
 	return filepath.Join(Dir(), settingsFile)
 }
 
-// SettingsPath is the on-disk config.json path (for the tray "Edit Settings…"
-// item to open in an editor).
+// SettingsPath is the on-disk config.json path, for messages that name the
+// file.
 func SettingsPath() string { return settingsPath() }
 
 // AppBundlePath returns the <...>.app directory containing this executable and
@@ -216,15 +232,13 @@ func Get() Settings {
 	return s
 }
 
-// Reload re-reads config.json into the live settings — the user-initiated
-// tray "Reload Config" flow (there is deliberately no file watcher: a manual
-// reload runs under the same busy-guard as every other engine op and can
-// report a parse failure to the user's face). Read + compare + swap all happen
-// under the lock, serialized with Update, so a concurrent save can't be
-// overwritten by stale file contents. A missing or corrupt file leaves the
-// live settings untouched and is returned as an error for the UI to show; the
-// next tray change then saves them over it (a hand edit is the user's risk,
-// see CLAUDE.md).
+// Reload re-reads config.json into the live settings: zee calls it after each
+// save in the settings window (there is deliberately no file watcher). Read +
+// compare + swap all happen under the lock, serialized with Update, so a
+// concurrent save can't be overwritten by stale file contents. A missing or
+// corrupt file leaves the live settings untouched and is returned as an error
+// for the UI to show; the next save then writes them over it (a hand edit is
+// the user's risk, see CLAUDE.md).
 func Reload() (Settings, error) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -248,16 +262,16 @@ func Update(fn func(*Settings)) {
 	mu.Unlock()
 
 	if failed {
-		log.Warn("settings: config.json did not parse, not saving over it (fix it and pick Reload Config)")
+		log.Warn("settings: config.json did not parse, not saving over it (fix it and restart zee)")
 		return
 	}
 	save(s)
 }
 
 // fileNote is the warning at the top of config.json: the file is zee's own
-// state, and a hand edit is lost when a tray change saves before Reload
-// Config (an accepted risk; see CLAUDE.md).
-const fileNote = "zee's own settings, written by the tray and `zee setup`. Not designed for editing by hand: if you do, pick Reload Config right after, since any tray change before that saves over your edit. Use at your own risk."
+// state, and a hand edit is lost when a save in the settings window writes
+// over it (an accepted risk; see CLAUDE.md).
+const fileNote = "zee's own settings, written by the settings window (Settings…) and `zee setup`. Not designed for editing by hand: zee reads it at start and after each save in the window, and a save in the window can write over your edit. Use at your own risk."
 
 func save(s Settings) {
 	s.Note = fileNote

@@ -79,7 +79,7 @@ func loadLocal(m localmodel.Model) (*llama.Model, error) {
 		return nil, fmt.Errorf("post_transcribe provider %q needs a Mac with Apple Silicon", ProviderLocal)
 	}
 	if !localmodel.Present(m) {
-		return nil, fmt.Errorf("%s is not downloaded: pick a profile under Settings → Post-Transcribe to download it", m.ID)
+		return nil, fmt.Errorf("%s is not downloaded: download it in Settings… → Post-processing", m.ID)
 	}
 	if loaded != nil { // config.json switched to another local model
 		loaded.Close()

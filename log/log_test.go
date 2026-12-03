@@ -285,3 +285,26 @@ func TestInitKeepsSmallLog(t *testing.T) {
 		t.Error("small log must not be rotated")
 	}
 }
+
+// TestTranscribeToggleLive: the Save recordings switch works after Init,
+// without a restart.
+func TestTranscribeToggleLive(t *testing.T) {
+	tmp := setupLogDir(t)
+	if err := Init(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { SetTranscribeEnabled(false) })
+
+	SetTranscribeEnabled(true)
+	Transcription(Recording{Text: "first"})
+	SetTranscribeEnabled(false)
+	Transcription(Recording{Text: "second"})
+
+	b, err := os.ReadFile(filepath.Join(tmp, "transcribe_log.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(b); !strings.Contains(got, "first") || strings.Contains(got, "second") {
+		t.Errorf("transcribe_log.txt = %q, want only the line written while on", got)
+	}
+}

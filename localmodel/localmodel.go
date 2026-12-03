@@ -224,11 +224,37 @@ func Present(m Model) bool {
 // forever and leave the tray menu stuck at "downloading N%" until restart.
 const stallTimeout = 60 * time.Second
 
-// Download fetches a model to Dir() atomically: stream to a temp file, verify
-// the sha256, then rename into place. progress (may be nil) is called with the
-// fraction downloaded in [0,1]. A no-op if the model is already present. The
-// transfer is cancelled if it stalls for stallTimeout.
+// resumeOverlap is how much of a stopped download is fetched again when it
+// resumes: the end of the file may hold a write that did not finish.
+const resumeOverlap = 1 << 20
+
+// partPath is where a model downloads to until its sha256 is checked. The
+// name is fixed, so a download that stopped (cancelled, app quit, network
+// lost) resumes from it.
+func partPath(m Model) string { return filepath.Join(Dir(), "."+m.Filename+".part") }
+
+// Partial is how many bytes of m a stopped download left on disk; 0 when
+// none.
+func Partial(m Model) int64 {
+	if fi, err := os.Stat(partPath(m)); err == nil && fi.Size() < m.SizeBytes {
+		return fi.Size()
+	}
+	return 0
+}
+
+// Download fetches a model to Dir(): it streams to a .part file, checks the
+// sha256 of the whole file, then renames it into place. A .part file that a
+// stopped download left is resumed with an HTTP Range request, from a little
+// before its end. progress (may be nil) is called with the fraction
+// downloaded in [0,1]. A no-op if the model is already present. The transfer
+// is cancelled if it stalls for stallTimeout.
 func Download(m Model, progress func(fraction float64)) error {
+	return DownloadContext(context.Background(), m, progress)
+}
+
+// DownloadContext is Download that also stops when ctx is cancelled, and
+// then returns ctx's error. The .part file stays, to resume from.
+func DownloadContext(parent context.Context, m Model, progress func(fraction float64)) error {
 	if Present(m) {
 		return nil
 	}
@@ -236,11 +262,45 @@ func Download(m Model, progress func(fraction float64)) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create models dir: %w", err)
 	}
-	if err := checkDiskSpace(dir, m.SizeBytes); err != nil {
-		return err
+	// Temp files of the earlier scheme had random names and cannot resume.
+	if old, _ := filepath.Glob(filepath.Join(dir, "."+m.Filename+".*.part")); len(old) > 0 {
+		for _, o := range old {
+			os.Remove(o)
+		}
+	}
+	part, err := os.OpenFile(partPath(m), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return fmt.Errorf("create temp: %w", err)
+	}
+	defer part.Close()
+	// Two writers on one .part file would corrupt it (zee setup and the
+	// settings window can both download).
+	if err := lockFile(part); err != nil {
+		return fmt.Errorf("download %s: it is downloading in another window", m.Filename)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	// Resume from resumeOverlap before the end of what is on disk; a file
+	// not shorter than the model cannot be a part of it.
+	fi, err := part.Stat()
+	if err != nil {
+		return fmt.Errorf("download %s: %w", m.Filename, err)
+	}
+	off := fi.Size() - resumeOverlap
+	if off < 0 || fi.Size() >= m.SizeBytes {
+		off = 0
+	}
+	if err := part.Truncate(off); err != nil {
+		return fmt.Errorf("download %s: %w", m.Filename, err)
+	}
+	if err := checkDiskSpace(dir, m.SizeBytes-off); err != nil {
+		return err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, io.NewSectionReader(part, 0, off)); err != nil {
+		return fmt.Errorf("download %s: read part: %w", m.Filename, err)
+	}
+
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	// Watchdog: every Read resets the timer (via progressReader.onRead); if it
 	// fires, no data has arrived for stallTimeout and we cancel the request.
@@ -251,6 +311,9 @@ func Download(m Model, progress func(fraction float64)) error {
 	if err != nil {
 		return fmt.Errorf("download %s: %w", m.Filename, err)
 	}
+	if off > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", off))
+	}
 	client := &http.Client{Transport: &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   15 * time.Second,
@@ -258,38 +321,54 @@ func Download(m Model, progress func(fraction float64)) error {
 	}}
 	resp, err := client.Do(req)
 	if err != nil {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
 		return fmt.Errorf("download %s: %w", m.Filename, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	switch {
+	case off > 0 && resp.StatusCode == http.StatusPartialContent:
+		if !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", off)) {
+			return fmt.Errorf("download %s: the server resumed at the wrong place (%s)", m.Filename, resp.Header.Get("Content-Range"))
+		}
+	case resp.StatusCode == http.StatusOK:
+		// The whole file came back (no resume): start the part over.
+		if off > 0 {
+			off = 0
+			h.Reset()
+			if err := part.Truncate(0); err != nil {
+				return fmt.Errorf("download %s: %w", m.Filename, err)
+			}
+		}
+	default:
 		return fmt.Errorf("download %s: HTTP %d", m.Filename, resp.StatusCode)
 	}
-
-	tmp, err := os.CreateTemp(dir, "."+m.Filename+".*.part")
-	if err != nil {
-		return fmt.Errorf("create temp: %w", err)
+	if _, err := part.Seek(off, io.SeekStart); err != nil {
+		return fmt.Errorf("download %s: %w", m.Filename, err)
 	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath) // no-op after a successful rename
 
-	h := sha256.New()
-	pr := &progressReader{r: resp.Body, total: m.SizeBytes, cb: progress, onRead: func() { stall.Reset(stallTimeout) }}
-	if _, err := io.Copy(io.MultiWriter(tmp, h), pr); err != nil {
-		tmp.Close()
+	pr := &progressReader{r: resp.Body, total: m.SizeBytes, read: off, cb: progress, onRead: func() { stall.Reset(stallTimeout) }}
+	if _, err := io.Copy(io.MultiWriter(part, h), pr); err != nil {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("download %s: stalled — no data for %s", m.Filename, stallTimeout)
 		}
 		return fmt.Errorf("download %s: %w", m.Filename, err)
 	}
-	if err := tmp.Close(); err != nil {
+	if err := part.Close(); err != nil {
 		return fmt.Errorf("close temp: %w", err)
 	}
 
 	if got := hex.EncodeToString(h.Sum(nil)); got != m.SHA256 {
+		// A bad file must not resume: the next try starts from zero.
+		os.Remove(partPath(m))
 		return fmt.Errorf("checksum mismatch for %s (got %s, want %s)", m.Filename, got, m.SHA256)
 	}
 
-	if err := os.Rename(tmpPath, Path(m)); err != nil {
+	if err := os.Rename(partPath(m), Path(m)); err != nil {
 		return fmt.Errorf("install %s: %w", m.Filename, err)
 	}
 	return nil

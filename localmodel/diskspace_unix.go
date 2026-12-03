@@ -4,6 +4,7 @@ package localmodel
 
 import (
 	"fmt"
+	"os"
 	"syscall"
 )
 
@@ -19,4 +20,10 @@ func checkDiskSpace(dir string, need int64) error {
 		return fmt.Errorf("not enough disk space: need %d MB, %d MB free", need>>20, free>>20)
 	}
 	return nil
+}
+
+// lockFile takes an exclusive lock on f, or fails at once when another
+// process holds it. The lock goes when f is closed.
+func lockFile(f *os.File) error {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 }

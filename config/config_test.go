@@ -155,8 +155,8 @@ func TestReloadExternalEdits(t *testing.T) {
 	}
 	Update(func(s *Settings) { s.Language = "en" }) // create the file
 
-	// An external edit (what "Edit Settings…" produces) must swap the
-	// in-memory settings when the user hits "Reload Config".
+	// An external write (what the settings window does) must swap the
+	// in-memory settings on Reload.
 	data := []byte(`{"language": "fr", "auto_paste": false}`)
 	if err := os.WriteFile(filepath.Join(d, "config.json"), data, 0644); err != nil {
 		t.Fatalf("write: %v", err)

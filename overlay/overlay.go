@@ -18,9 +18,10 @@ import (
 type State int
 
 const (
-	Recording    State = iota // capturing; bars follow the mic
-	Silent                    // capturing, but nothing heard for a while
-	Transcribing              // audio sent, waiting for text
+	Recording        State = iota // capturing; bars follow the mic
+	Silent                        // capturing, but nothing heard for a while
+	Transcribing                  // audio sent, waiting for text
+	PostTranscribing              // text back, the post-transcribe profile runs on it
 )
 
 func (s State) label() string {
@@ -29,6 +30,8 @@ func (s State) label() string {
 		return "Are you talking?"
 	case Transcribing:
 		return "Transcribing…"
+	case PostTranscribing:
+		return "Post-transcribing…"
 	default:
 		return "Recording"
 	}
@@ -41,6 +44,8 @@ func (s State) accent() (r, g, b float64) {
 		return 1.00, 0.62, 0.04 // amber
 	case Transcribing:
 		return 0.04, 0.52, 1.00 // blue
+	case PostTranscribing:
+		return 0.22, 1.00, 0.08 // neon green
 	default:
 		return 1.00, 0.27, 0.23 // red
 	}
@@ -66,7 +71,7 @@ func Hide() { hide() }
 // does not once the mic is closed: there is no more audio to draw, and a row
 // of flat bars only says the meter has stopped. The panel drops the row and
 // shrinks to fit instead.
-func (s State) showsMeter() bool { return s != Transcribing }
+func (s State) showsMeter() bool { return s != Transcribing && s != PostTranscribing }
 
 // SetState swaps the label and the accent colour, and grows or shrinks the
 // panel to match what that state has to show.
@@ -88,17 +93,19 @@ func PushLevel(v float32) {
 	pushLevel(v)
 }
 
-// TagColors is the tag palette: saturated neon hues that glow on the black
-// panel, minus red and amber, which already mean Recording and Silent.
+// TagColors is the tag palette: bright hues that read as text on the black
+// panel and as a fill in the light settings window. No red, amber, blue or
+// green: those already mean Recording, Silent, Transcribing and
+// Post-transcribing.
 var TagColors = []string{
-	"#00E5FF", // cyan
-	"#FFE600", // yellow
-	"#FF3DF2", // magenta
-	"#7CFF4F", // lime
-	"#FF4FA3", // pink
-	"#B26BFF", // violet
-	"#4D7CFF", // electric blue
-	"#3DFFC5", // mint
+	"#64D2FF", // cyan
+	"#FFD60A", // yellow
+	"#BF5AF2", // purple
+	"#63E6E2", // mint
+	"#FF7EB6", // pink
+	"#7D7AFF", // indigo
+	"#C9E265", // pear
+	"#E8B4FF", // lilac
 }
 
 // PickTagColor returns a random TagColors entry, preferring one not in used so

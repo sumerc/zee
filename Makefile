@@ -50,8 +50,11 @@ ifeq ($(HOST),darwin/arm64)
 CGO_ENV := MACOSX_DEPLOYMENT_TARGET=$(MACOS_MIN) CGO_CFLAGS=-mmacosx-version-min=$(MACOS_MIN) CGO_LDFLAGS=-mmacosx-version-min=$(MACOS_MIN)
 endif
 
+# zee-settings is the settings window the tray's Settings… opens; zee looks
+# for it next to its own binary.
 build: whisper-lib llama-lib download-models
 	$(CGO_ENV) go build -ldflags="-X main.version=$(VERSION)" -o zee
+	$(CGO_ENV) go build -tags production -ldflags="-X main.version=$(VERSION)" -o zee-settings ./cmd/zee-settings
 
 # The dev model folder `localmodels download` writes to (cmd/localmodels keeps
 # the same layout). Test binaries run from a temp dir, so their default lookup
@@ -267,7 +270,7 @@ app: build icns
 	packaging/mkdmg.sh zee $(VERSION) Zee-$(VERSION).dmg
 
 clean:
-	rm -f zee Zee-*.dmg
+	rm -f zee zee-settings Zee-*.dmg
 
 bump-version:
 	@branch=$$(git rev-parse --abbrev-ref HEAD); \

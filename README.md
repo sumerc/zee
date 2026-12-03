@@ -45,7 +45,8 @@ Microphone and Accessibility. Grant both and you're done.
 Hold your configured hotkey to record, release to transcribe. The text lands in
 your clipboard and pastes into whatever window you're in.
 
-Microphone, provider, language, and hotkey all live in the tray menu. To add a
+Microphone, model, language, hotkey, post-processing and API keys are all in
+the settings window: tray → **Settings…**. To add a
 cloud provider (Groq, OpenAI, Deepgram, Mistral, ElevenLabs), run `zee setup` —
 it live-tests the key as you paste it.
 

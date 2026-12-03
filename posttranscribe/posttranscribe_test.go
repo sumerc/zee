@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -103,10 +104,12 @@ func TestDefaultsRenderMeasuredPrompt(t *testing.T) {
 		"clean": "Change nothing more.",
 	}
 	d := Defaults()
-	if got := slices.Sorted(maps.Keys(d)); !slices.Equal(got, slices.Sorted(maps.Keys(instructions))) {
+	if got := slices.Sorted(maps.Keys(d)); !slices.Equal(got, []string{"clean", "polish"}) {
 		t.Fatalf("defaults = %q", got)
 	}
-	for name, instr := range instructions {
+	// Every default renders and has a tooltip; the measured ones (polish is
+	// not yet) render exactly the prompt zee-evals measured.
+	for name := range d {
 		if d[name].Description == "" {
 			t.Errorf("%s: no description for the tray tooltip", name)
 		}
@@ -115,7 +118,8 @@ func TestDefaultsRenderMeasuredPrompt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := measuredPrompt(instr, v.Hints, v.Language); got != want {
+			instr, measured := instructions[name]
+			if want := measuredPrompt(instr, v.Hints, v.Language); measured && got != want {
 				t.Errorf("%s %+v:\ngot  %q\nwant %q", name, v, got, want)
 			}
 		}
@@ -175,7 +179,7 @@ func TestRenderErrors(t *testing.T) {
 
 func TestRewriteUnknownProfile(t *testing.T) {
 	_, err := Rewrite(defaults("pirate"), "", "", "x")
-	if err == nil || !strings.Contains(err.Error(), "(have: clean)") {
+	if err == nil || !strings.Contains(err.Error(), "(have: clean, polish)") {
 		t.Errorf("err = %v, want the list of profiles", err)
 	}
 }
@@ -194,24 +198,28 @@ func TestResolve(t *testing.T) {
 		c := defaults(tc.active)
 		c.Model = "m"
 		got, ok := Resolve(c)
-		if got.Active != tc.want || ok != tc.ok || got.Model != "m" || len(got.Profiles) != 1 {
+		if got.Active != tc.want || ok != tc.ok || got.Model != "m" || len(got.Profiles) != len(Defaults()) {
 			t.Errorf("Resolve(%q) = %+v, %v; want Active %q, %v", tc.active, got, ok, tc.want, tc.ok)
 		}
 	}
 }
 
-// TestNormalize: no profiles block gets the defaults; the earlier prompts
+// TestNormalize: no profiles or commands block gets the defaults; the earlier prompts
 // and colors maps are folded in once; a current config is left alone.
 func TestNormalize(t *testing.T) {
 	got, changed := Normalize(config.PostTranscribe{Active: "clean"})
-	if !changed || !maps.EqualFunc(got.Profiles, Defaults(), func(a, b config.Profile) bool { return a == b }) {
+	if !changed || !maps.EqualFunc(got.Profiles, Defaults(), func(a, b config.Profile) bool { return reflect.DeepEqual(a, b) }) {
 		t.Errorf("no profiles: %v, %v; want the defaults", got.Profiles, changed)
 	}
 	if _, changed := Normalize(got); changed {
 		t.Error("a normalized config changed again")
 	}
-	if got, changed := Normalize(config.PostTranscribe{Profiles: map[string]config.Profile{}}); changed || len(got.Profiles) != 0 {
-		t.Errorf("every profile deleted: %v, %v; want it kept empty", got.Profiles, changed)
+	if _, ok := got.Commands["claude-haiku-5.5"]; !ok {
+		t.Errorf("no commands: %v; want the default claude-haiku-5.5", got.Commands)
+	}
+	empty := config.PostTranscribe{Profiles: map[string]config.Profile{}, Commands: map[string]config.Command{}}
+	if got, changed := Normalize(empty); changed || len(got.Profiles) != 0 || len(got.Commands) != 0 {
+		t.Errorf("every profile and command deleted: %+v, %v; want them kept empty", got, changed)
 	}
 
 	old := config.PostTranscribe{
@@ -318,7 +326,7 @@ func TestProfiles(t *testing.T) {
 	c := defaults("")
 	c.Profiles["slack"] = config.Profile{Prompt: "x"}
 	got := Profiles(c)
-	if want := []string{"clean", "slack"}; !slices.Equal(got, want) {
+	if want := []string{"clean", "polish", "slack"}; !slices.Equal(got, want) {
 		t.Errorf("Profiles = %q, want %q", got, want)
 	}
 }
@@ -369,5 +377,37 @@ func TestRewriteOpenAI(t *testing.T) {
 	}
 	if last.Model != OpenAIModels[0] || last.ReasoningEffort != "" {
 		t.Errorf("model=%q effort=%q, want %q with no effort", last.Model, last.ReasoningEffort, OpenAIModels[0])
+	}
+}
+
+// TestForApp: Auto picks the first profile, by name, with a word found in the
+// app's name or bundle ID, ignoring case; none matching is off; a profile
+// chosen by hand stays.
+func TestForApp(t *testing.T) {
+	c := defaults(Auto)
+	c.Profiles["clean"] = config.Profile{Prompt: "x", Applications: []string{"WhatsApp"}}
+	c.Profiles["polish"] = config.Profile{Prompt: "x", Applications: []string{"claude", "slack"}}
+	c.Profiles["zz"] = config.Profile{Prompt: "x", Applications: []string{"claude"}}
+	for _, tc := range []struct{ name, bundle, want string }{
+		{"Claude", "com.anthropic.claudefordesktop", "polish"}, // polish before zz
+		{"WhatsApp", "net.whatsapp.WhatsApp", "clean"},
+		{"Slack", "com.tinyspeck.slackmacgap", "polish"},
+		{"Ghostty", "com.mitchellh.ghostty", ""},
+		{"", "", ""},
+	} {
+		if got := ForApp(c, tc.name, tc.bundle).Active; got != tc.want {
+			t.Errorf("ForApp(%s) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	c.Active = "clean"
+	if got := ForApp(c, "Claude", "com.anthropic.claudefordesktop").Active; got != "clean" {
+		t.Errorf("a profile picked by hand became %q", got)
+	}
+	if r, ok := Resolve(defaults(Auto)); !ok || r.Active != Auto {
+		t.Errorf("Resolve(auto) = %q, %v; want auto kept", r.Active, ok)
+	}
+	c.Profiles[Auto] = config.Profile{Prompt: "x"}
+	if slices.Contains(Profiles(c), Auto) {
+		t.Error("a profile named auto is listed")
 	}
 }

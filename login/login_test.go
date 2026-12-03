@@ -9,7 +9,7 @@ import (
 )
 
 // A dev build must not register a login item. The bug this pins: a dev config
-// carrying auto_start:true made Reload Config call Enable(), which wrote the
+// carrying auto_start:true made a config reload call Enable(), which wrote the
 // plist and ran `launchctl bootstrap` — RunAtLoad then had launchd start a
 // SECOND dev instance immediately. Being a launchd process rather than a child
 // of the terminal, it re-prompted for Microphone/Accessibility (and the Desktop

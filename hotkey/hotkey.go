@@ -165,6 +165,19 @@ func ComboLabel(mods []string, keyGlyph string) string {
 	return label + keyGlyph
 }
 
+// Presets are the hotkeys the settings window offers in its list: the
+// default, zee's earlier default, and the chord Wispr Flow uses on a Mac with
+// no Fn key. All end in Space, so DefaultCombo's key gives each platform's
+// code for it.
+func Presets() []Combo {
+	space := DefaultCombo().Key
+	var ps []Combo
+	for _, mods := range [][]string{{"option"}, {"ctrl", "shift"}, {"ctrl", "option"}} {
+		ps = append(ps, Combo{Mods: mods, Key: space, Label: ComboLabel(mods, "Space")})
+	}
+	return ps
+}
+
 // Display renders the combo for humans as "⌃ + ⇧ + Space": the compact Label
 // ("⌃⇧Space") is split into its modifier symbols and key, joined with " + ".
 // Used everywhere a combo is shown (tray, setup/doctor prose).

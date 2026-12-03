@@ -24,10 +24,30 @@ builds:
       - arm64 # Apple Silicon only — local STT (parakeet.cpp) is arm64-only
     ldflags:
       - -s -w -X main.version={{ .Version }}
+  # The settings window the tray's Settings… opens; it ships next to zee.
+  - id: zee-settings
+    main: ./cmd/zee-settings
+    binary: zee-settings
+    # Without it Wails runs in debug mode: Web Inspector on, and it reads
+    # FRONTEND_DEVSERVER_URL from the environment.
+    flags:
+      - -tags=production
+    env:
+      - CGO_ENABLED=1
+      - CGO_CFLAGS=-mmacosx-version-min=11.0
+      - CGO_LDFLAGS=-mmacosx-version-min=11.0
+      - MACOSX_DEPLOYMENT_TARGET=11.0
+    goos:
+      - darwin
+    goarch:
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
 
 archives:
   - builds:
       - zee
+      - zee-settings
     name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
 
 checksum:

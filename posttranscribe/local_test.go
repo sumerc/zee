@@ -74,7 +74,7 @@ func TestProvider(t *testing.T) {
 // compiled in, the message says what the local provider needs instead.
 func TestRewriteLocalMissing(t *testing.T) {
 	m, _ := localmodel.ByID(localmodel.IDGemma4E2B)
-	want := "Post-Transcribe"
+	want := "Post-processing"
 	if !llama.Available() {
 		want = "Apple Silicon"
 	} else if localmodel.Present(m) {

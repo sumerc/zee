@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -23,6 +25,7 @@ import (
 	"zee/clipboard"
 	"zee/config"
 	"zee/encoder"
+	"zee/focus"
 	"zee/hotkey"
 	"zee/log"
 	"zee/login"
@@ -67,17 +70,6 @@ var (
 	lastRec   *savedRecording
 )
 
-func trayModelState(s transcriber.ModelStatus) tray.ModelState {
-	switch {
-	case s.Ready:
-		return tray.ModelReady
-	case s.Downloadable:
-		return tray.ModelNeedsDownload
-	default:
-		return tray.ModelUnavailable
-	}
-}
-
 func deviceNames(devices []audio.DeviceInfo) []string {
 	names := make([]string, len(devices))
 	for i := range devices {
@@ -101,6 +93,9 @@ type recSession struct {
 	SilenceClose *atomic.Bool
 	PressedAt    time.Time     // when the press was accepted; drives the reflex-latency metric
 	Ended        chan struct{} // closed by recordSessions when the recording phase ends, however it ends
+	// Post is the post-transcribe config this recording runs, Auto resolved;
+	// recordSessions sets it when the recording starts.
+	Post config.PostTranscribe
 }
 
 type recordingConfig struct {
@@ -128,9 +123,9 @@ type clipSave struct {
 var configMu sync.Mutex
 
 // captureMu guards the live captureDevice, plus selectedDevice and
-// preferredDevice, which the device-monitor goroutine and the tray device
-// callback hot-swap on connect/disconnect while recordSessions reads the capture
-// device for each new recording.
+// preferredDevice, which the device-monitor goroutine and the settings reload
+// hot-swap while recordSessions reads the capture device for each new
+// recording.
 var captureMu sync.Mutex
 
 var trayRecordChan = make(chan struct{}, 1)
@@ -320,6 +315,33 @@ func run() {
 	} else {
 		autoPaste = *autoPasteFlag
 	}
+	// Settings a flag set stay as the flag set them for this run: the settings
+	// window shows them locked, and a reload after its saves keeps them.
+	if *debugTranscribeFlag {
+		settingsPins = append(settingsPins, "save_recordings=true")
+	}
+	for name, key := range map[string]string{"lang": "language", "device": "device", "provider": "provider", "model": "model", "autopaste": "auto_paste"} {
+		if flagSet[name] {
+			settingsPins = append(settingsPins, key+"="+flag.Lookup(name).Value.String())
+		}
+	}
+	keepFlags := func(s *config.Settings) {
+		if flagSet["lang"] {
+			s.Language = *langFlag
+		}
+		if flagSet["device"] {
+			s.Device = *deviceFlag
+		}
+		if flagSet["autopaste"] {
+			s.AutoPaste = *autoPasteFlag
+		}
+		if flagSet["provider"] {
+			s.Provider = *providerFlag
+		}
+		if flagSet["model"] {
+			s.Model = *modelFlag
+		}
+	}
 	// Validate format
 	switch *formatFlag {
 	case "mp3@16", "mp3@64", "flac":
@@ -382,7 +404,7 @@ func run() {
 	// path the tray does not reach, -transcribe included.
 	activeTranscriber.SetLanguage(*langFlag)
 
-	log.SetTranscribeEnabled(*debugTranscribeFlag)
+	log.SetTranscribeEnabled(*debugTranscribeFlag || config.Get().SaveRecordings)
 	if err := log.Init(); err != nil {
 		alert.Warn("Diagnostic logging will not work.\n\n" + err.Error())
 	} else {
@@ -465,48 +487,6 @@ func run() {
 	// it the moment it's plugged in (capture starts on system default until
 	// then).
 	preferredDevice := *deviceFlag
-	tray.SetBTCheck(audio.IsBluetooth)
-	// Registered even with no mic attached yet: the device watcher fills the
-	// menu in when one appears, and its items need this callback to work.
-	attached, _ := ctx.Devices()
-	tray.SetDevices(deviceNames(attached), preferredDevice, func(name string) {
-		if guardBusy("Can't change the microphone while recording or transcribing.") {
-			return
-		}
-		captureMu.Lock()
-		preferredDevice = name
-		captureMu.Unlock()
-		config.Update(func(s *config.Settings) { s.Device = name })
-		if name == "" {
-			applyDeviceSwitch(ctx, captureConfig, &captureDevice, &selectedDevice, nil)
-		} else {
-			switchDeviceByName(ctx, captureConfig, &captureDevice, &selectedDevice, name)
-		}
-	})
-	tray.SetAutoPaste(autoPaste)
-	// A pick is saved like any other tray setting; each recording reads the
-	// config, so it applies from the next one without a restart. A pick away
-	// from a local model frees it.
-	tray.SetPostTranscribe(postMenu(cfg.PostTranscribe), resolvePost(cfg.PostTranscribe).Active, func(name string) {
-		// A profile whose local model is not downloaded yet downloads it
-		// first; the pick then applies when the download ends.
-		pt := config.Get().PostTranscribe
-		if _, missing := posttranscribe.Missing(pt); missing && name != "" {
-			go downloadPostModel(pt, func() { pickPost(name) })
-			return
-		}
-		pickPost(name)
-	})
-	tray.SetPostModels(postModels(cfg.PostTranscribe), func(provider, model string) {
-		target := config.Get().PostTranscribe
-		target.Provider, target.Model = provider, model
-		if _, missing := posttranscribe.Missing(target); missing {
-			go downloadPostModel(target, func() { pickPostModel(provider, model) })
-			return
-		}
-		pickPostModel(provider, model)
-		go refreshPostTray()
-	})
 
 	var trayModels []tray.Model
 	modelIndex := map[string]transcriber.ModelInfo{}
@@ -518,16 +498,12 @@ func run() {
 			group = "Local"
 		}
 		for _, m := range p.Models {
-			st := p.Status(m.ID)
 			trayModels = append(trayModels, tray.Model{
-				Provider:      p.Name,
-				ProviderLabel: p.Label,
-				Group:         group,
-				ModelID:       m.ID,
-				Label:         m.Label,
-				State:         trayModelState(st),
-				Detail:        st.Detail,
-				Active:        activeTranscriber.Name() == p.Name && activeTranscriber.GetModel() == m.ID,
+				Provider: p.Name,
+				Group:    group,
+				ModelID:  m.ID,
+				Label:    m.Label,
+				Active:   activeTranscriber.Name() == p.Name && activeTranscriber.GetModel() == m.ID,
 			})
 			modelIndex[p.Name+":"+m.ID] = m
 		}
@@ -539,8 +515,10 @@ func run() {
 	// when the provider is unchanged so we don't reload a local model twice. On a
 	// provider change it frees the outgoing model — Parakeet holds C/ggml memory
 	// (255 MB–1.4 GB) the GC can't reclaim, so dropping it without Close leaks.
-	// It must run only when no record/inference cycle is active (guaranteed by
-	// switchModel), so the freed model can't be one an in-flight session uses.
+	// It must run only when no record/inference cycle is active (the settings
+	// reload claims the cycle first), so the freed model can't be one an
+	// in-flight session uses. It does not save: the caller applies config.json,
+	// so a write here could put zee's settings over a newer save from the window.
 	applySwitch := func(p transcriber.ProviderInfo, model string) {
 		configMu.Lock()
 		from := activeTranscriber.Name() + "/" + activeTranscriber.GetModel()
@@ -558,7 +536,6 @@ func run() {
 			activeFormat = *formatFlag
 		}
 		langs := activeTranscriber.SupportedLanguages()
-		hints := transcriber.SupportsHints(activeTranscriber)
 		configMu.Unlock()
 
 		// Only Parakeet has a provider-level Close (frees the gguf); cloud
@@ -569,79 +546,20 @@ func run() {
 			log.Info(fmt.Sprintf("model_close freed=%s close_ms=%d", from, time.Since(ct).Milliseconds()))
 		}
 
-		config.Update(func(s *config.Settings) { s.Provider = p.Name; s.Model = model })
 		tray.SetLanguages(langs)
-		tray.SetHintsEnabled(hints)
 		tray.SetActiveModel(p.Name, model)
 	}
 
-	// switchModel is the guarded wrapper for a user-initiated model/provider
-	// change: it denies while a record/inference cycle is active (so neither the
-	// gguf reload nor the Close of the outgoing model can free a ctx an in-flight
-	// session is using), otherwise applies the swap. Only the tray menu calls it.
-	switchModel := func(p transcriber.ProviderInfo, model string) {
-		if guardBusy("Can't switch models while recording or transcribing.") {
-			return
-		}
-		applySwitch(p, model)
-	}
+	tray.SetModels(trayModels)
 
-	tray.SetModels(trayModels, func(provider, model string) {
-		p, ok := providerByName(provider)
-		if !ok {
-			return
-		}
-		st := p.Status(model)
-		switch {
-		case st.Ready:
-			switchModel(p, model)
-		case st.Downloadable:
-			// Async: a model download takes minutes; show progress in the menu.
-			go func() {
-				tray.UpdateModelState(provider, model, tray.ModelDownloading, "0%")
-				err := p.Download(model, func(f float64) {
-					tray.UpdateModelState(provider, model, tray.ModelDownloading, fmt.Sprintf("%.0f%%", f*100))
-				})
-				if err != nil {
-					log.Errorf("model download: %v", err)
-					tray.SetError("Download failed: " + err.Error())
-					tray.UpdateModelState(provider, model, tray.ModelNeedsDownload, st.Detail)
-					return
-				}
-				tray.UpdateModelState(provider, model, tray.ModelReady, "")
-				// Don't auto-switch: a download finishing shouldn't yank the active
-				// model out from under an in-flight dictation. Notify and let the
-				// user select it — the menu already shows it ready.
-				label := model
-				if m, ok := modelIndex[provider+":"+model]; ok {
-					label = m.Label
-				}
-				alert.Info(label + " downloaded and ready.\n\nSelect it from the menu to use it.")
-			}()
-		}
-	})
-
-	tray.SetLanguage(*langFlag, func(code string, persist bool) bool {
-		// Only a real user choice can be denied. Derived changes arrive with
-		// persist=false — a model-constraint fallback, a config reload, the
-		// language list being rebuilt — and must apply silently: they are
-		// just a string assignment (the in-flight session already captured its
-		// language), and denying one pops a modal at a user who did nothing.
-		// The return value tells the tray whether to move its checkmark.
-		if persist && guardBusy("Can't change the language while recording or transcribing.") {
-			return false
-		}
+	// The language the transcriber gets: the saved one, or the active model's
+	// fallback when it cannot offer it (not saved, so a capable model gets the
+	// saved one back).
+	tray.SetLanguage(*langFlag, func(code string) {
 		configMu.Lock()
 		activeTranscriber.SetLanguage(code)
 		configMu.Unlock()
-		// Only a real user choice persists. A model-constraint fallback applies
-		// to the transcriber but must not overwrite the saved preference.
-		if persist {
-			config.Update(func(s *config.Settings) { s.Language = code })
-		}
-		return true
 	})
-	tray.SetHintsEnabled(transcriber.SupportsHints(activeTranscriber))
 	// A dev build can't auto-start (login.Supported), and drops any entry an
 	// earlier build of itself left behind — otherwise launchd keeps relaunching
 	// a rebuilt, re-signed binary at login and macOS re-prompts for permissions.
@@ -650,61 +568,12 @@ func run() {
 			log.Errorf("drop unsupported login item: %v", err)
 		}
 	}
-	tray.SetLoginAvailable(login.Supported())
-	tray.SetLogin(login.Enabled())
 	tray.SetVersion(version)
 	tray.OnSaveAudio(saveLastRecording)
-	tray.OnEditHints(func() {
-		exec.Command("open", config.HintsPath()).Run()
-	})
-	tray.OnEditSettings(func() {
-		// Materialize an unset hotkey as the active default so the opened file
-		// shows a readable combo (⌥Space) instead of "key": 0 / empty label.
-		// config.Update also creates config.json if it's missing — open needs a file.
-		config.Update(func(s *config.Settings) {
-			if s.Hotkey.IsZero() {
-				s.Hotkey = hotkey.DefaultCombo()
-			}
-		})
-		exec.Command("open", "-t", config.SettingsPath()).Run()
-	})
-	tray.OnEditCredentials(func() {
-		// A cloud transcriber bakes its key in at construction, so an edit here
-		// takes effect via "Reload Config" (rebuilds the active provider and
-		// refreshes menu states) — or on the next provider switch.
-		if err := config.EnsureCredentials(); err != nil {
-			alert.Warn("Could not create the credentials file.\n\n" + err.Error())
-			return
-		}
-		exec.Command("open", "-t", config.CredentialsPath()).Run()
-	})
+	tray.OnSettings(openSettings)
 	tray.SetHotkeyLabel(cfg.Hotkey.OrDefault().Display())
 
 	trayQuit := tray.Init()
-	tray.OnAutoPaste(func(on bool) {
-		configMu.Lock()
-		autoPaste = on
-		configMu.Unlock()
-		config.Update(func(s *config.Settings) { s.AutoPaste = on })
-		if on {
-			go ensureAutoPasteAccessibility()
-		}
-	})
-	tray.OnLogin(func(on bool) error {
-		var err error
-		if on {
-			err = login.Enable()
-		} else {
-			err = login.Disable()
-		}
-		if err != nil {
-			log.Errorf("login toggle: %v", err)
-			tray.SetError(err.Error())
-		} else {
-			config.Update(func(s *config.Settings) { s.AutoStart = on })
-		}
-		return err
-	})
 
 	// Poll for device changes (hotplug)
 	go func() {
@@ -721,15 +590,16 @@ func run() {
 				continue
 			}
 			// A switch closes the live capture device, so it waits for the
-			// cycle to end, like a tray switch. last is left stale on purpose:
-			// the first tick after the cycle sees the change and applies it.
+			// cycle (or a settings reload) to end. last is left stale on purpose:
+			// the first tick after that sees the change and applies it.
 			if isRecording.Load() {
 				continue
 			}
 			last = names
 			// Snapshot the device state under captureMu, then release before the
 			// switch calls (which re-lock it). preferredDevice is also written by
-			// the tray callback on another thread, so both are read under the lock.
+			// the settings reload on another goroutine, so both are read under the
+			// lock.
 			captureMu.Lock()
 			selName := ""
 			if selectedDevice != nil {
@@ -741,13 +611,10 @@ func run() {
 			case switchToDefault:
 				log.Info("device_disconnected: " + selName)
 				applyDeviceSwitch(ctx, captureConfig, &captureDevice, &selectedDevice, nil)
-				selName = ""
 			case switchToPreferred:
 				log.Info("device_reconnected: " + pref)
 				switchDeviceByName(ctx, captureConfig, &captureDevice, &selectedDevice, pref)
-				selName = pref
 			}
-			tray.RefreshDevices(names, selName)
 		}
 	}()
 
@@ -792,7 +659,7 @@ func run() {
 		log.Errorf("hotkey register error: %v", err)
 		// A bad saved combo (unknown modifier, unregistrable chord) must not
 		// brick every launch. If it wasn't the default, fall back to the
-		// default and warn — the user can re-bind from Settings; only a failing
+		// default and warn — the user can re-bind from Settings…; only a failing
 		// default is fatal (nothing left to try).
 		const hotkeyFatal = "Failed to register hotkey: %v\n\nGrant Accessibility access in System Settings → Privacy & Security."
 		def := hotkey.DefaultCombo()
@@ -805,19 +672,18 @@ func run() {
 			fatal(hotkeyFatal, err)
 		}
 		tray.SetHotkeyLabel(def.Display())
-		tray.SetError("Saved hotkey couldn't be registered — using " + def.Display() + ". Re-bind it in Settings.")
+		tray.SetError("Saved hotkey couldn't be registered — using " + def.Display() + ". Re-bind it in Settings… → General.")
 	}
 	defer hk.Unregister()
 
 	sessions := make(chan recSession, 1)
 	go listenHotkey(hk, hotkey.LongPress(), sessions)
 
-	// Apply a re-read config.json (tray "Reload Config") field by field, each
-	// through the same path its tray callback uses. Reload is user-initiated
-	// and busy-guarded like every other engine op — there is no file watcher,
-	// so an edit takes effect when the user says so and a parse error is shown
-	// instead of silently ignored.
+	// Apply a re-read config.json field by field: the settings window saves
+	// it, and zee reloads after each save (reloadSettings). It runs only
+	// between record cycles, like every other engine op.
 	applyCfg := func(s config.Settings) {
+		keepFlags(&s)
 		configMu.Lock()
 		curProv, curModel := activeTranscriber.Name(), activeTranscriber.GetModel()
 		configMu.Unlock()
@@ -835,16 +701,21 @@ func run() {
 		}
 		if reqProv != "" && reqModel != "" && (reqProv != curProv || reqModel != curModel) {
 			// Only a ready model is applied — a file edit must not trigger a download.
-			// applySwitch (raw), not switchModel: the caller (Reload Config) already
-			// passed the busy guard, so re-checking it here would be redundant.
+			// applySwitch (raw): the caller runs between record cycles.
 			if p, ok := providerByName(reqProv); ok && p.Status(reqModel).Ready {
 				applySwitch(p, reqModel)
+				// Saved only when the default was resolved, so config.json names
+				// the model that runs.
+				if s.Model == "" {
+					config.Update(func(c *config.Settings) { c.Provider = p.Name; c.Model = reqModel })
+				}
 			} else {
 				log.Warnf("settings reload: %s/%s not available, keeping %s/%s", reqProv, reqModel, curProv, curModel)
 			}
 		}
 
 		tray.SelectLanguage(s.Language)
+		log.SetTranscribeEnabled(*debugTranscribeFlag || s.SaveRecordings)
 
 		captureMu.Lock()
 		devChanged := s.Device != preferredDevice
@@ -856,27 +727,14 @@ func run() {
 			} else {
 				switchDeviceByName(ctx, captureConfig, &captureDevice, &selectedDevice, s.Device)
 			}
-			if devices, err := ctx.Devices(); err == nil {
-				names := deviceNames(devices)
-				captureMu.Lock()
-				sel := ""
-				if selectedDevice != nil {
-					sel = selectedDevice.Name
-				}
-				captureMu.Unlock()
-				tray.RefreshDevices(names, sel)
-			}
 		}
 
 		configMu.Lock()
 		apChanged := autoPaste != s.AutoPaste
 		autoPaste = s.AutoPaste
 		configMu.Unlock()
-		if apChanged {
-			tray.SetAutoPaste(s.AutoPaste)
-			if s.AutoPaste {
-				go ensureAutoPasteAccessibility()
-			}
+		if apChanged && s.AutoPaste {
+			go ensureAutoPasteAccessibility()
 		}
 
 		// Guarded on Supported: where auto-start doesn't apply, Enabled is always
@@ -891,29 +749,31 @@ func run() {
 			}
 			if err != nil {
 				log.Errorf("settings reload: login toggle: %v", err)
-			} else {
-				tray.SetLogin(s.AutoStart)
+				tray.SetError("Start on Login failed: " + err.Error())
+				// Save what is in effect, so the settings window does not show
+				// the value that failed as active.
+				on := login.Enabled()
+				config.Update(func(c *config.Settings) { c.AutoStart = on })
 			}
 		}
 
-		tray.SetPostTranscribe(postMenu(s.PostTranscribe), resolvePost(s.PostTranscribe).Active, nil)
-		tray.SetPostModels(postModels(s.PostTranscribe), nil)
 		posttranscribe.Release(s.PostTranscribe)
 
 		if want := s.Hotkey.OrDefault(); !want.Equal(hk.Current()) {
 			if err := hk.Rebind(want); err != nil {
 				log.Errorf("settings reload: hotkey %s: %v", want.Label, err)
 				tray.SetError("Hotkey " + want.Display() + " rejected — keeping " + hk.Current().Display())
+				cur := hk.Current()
+				config.Update(func(c *config.Settings) { c.Hotkey = cur })
 			} else {
 				log.Info("settings reload: hotkey → " + want.Label)
 				tray.SetHotkeyLabel(want.Display())
 			}
 		}
 	}
-	tray.OnReloadConfig(func() {
-		if guardBusy("Can't reload the config while recording or transcribing.") {
-			return
-		}
+	// reloadSettings re-reads config.json and credentials.json after the
+	// settings window saved them.
+	reloadSettings := func() {
 		if _, err := config.Reload(); err != nil {
 			alert.Warn("Config reload failed — keeping current settings.\n\n" + err.Error())
 			return
@@ -921,9 +781,7 @@ func run() {
 		applyCfg(normalizePost())
 
 		// Credentials may have changed too: a cloud transcriber bakes its key in
-		// at construction, so rebuild the active one; then re-derive every
-		// provider's menu state (a newly added key flips its models to Ready,
-		// a removed one greys them out).
+		// at construction, so rebuild the active one.
 		configMu.Lock()
 		if !transcriber.IsLocal(activeTranscriber) {
 			if p, ok := providerByName(activeTranscriber.Name()); ok {
@@ -934,13 +792,24 @@ func run() {
 			}
 		}
 		configMu.Unlock()
-		for _, p := range transcriber.Providers() {
-			for _, m := range p.Models {
-				st := p.Status(m.ID)
-				tray.UpdateModelState(p.Name, m.ID, trayModelState(st), st.Detail)
+	}
+	// A save during a record cycle is applied when the cycle ends: the
+	// engine must not change under a session. The reload claims the cycle
+	// the way a press does, so a press during it is denied rather than
+	// starting a session on a transcriber or capture device being closed.
+	// Saves in a row coalesce into one reload.
+	go func() {
+		for range settingsChanged {
+			for !isRecording.CompareAndSwap(false, true) {
+				time.Sleep(200 * time.Millisecond)
 			}
+			func() {
+				// Released even if the reload panics, or zee could never record again.
+				defer isRecording.Store(false)
+				reloadSettings()
+			}()
 		}
-	})
+	}()
 
 	go func() {
 		for range trayRecordChan {
@@ -955,6 +824,82 @@ func run() {
 	}, sessions)
 }
 
+// settingsChanged gets a value each time the settings window saves. It holds
+// one, so saves in a row coalesce into one reload.
+var settingsChanged = make(chan struct{}, 1)
+
+// openSettings opens the settings window: zee-settings, next to the zee
+// binary. It is single-instance, so a second open brings the open window to
+// the front. It prints "changed" after each save, and zee reloads. -from-zee
+// makes it quit when zee does: its stdin, a pipe from zee, then closes.
+// -logdir is zee's log folder, which the window cannot know when -logpath or
+// ZEE_LOG_PATH moved it. When it exits with an error (config.json does not
+// load, the window cannot start), its stderr tail is logged and shown.
+func openSettings() {
+	exe, err := os.Executable()
+	if err != nil {
+		alert.Warn("Could not open Settings.\n\n" + err.Error())
+		return
+	}
+	args := []string{"-from-zee", "-logdir", log.Dir()}
+	for _, p := range settingsPins {
+		args = append(args, "-pin", p)
+	}
+	cmd := exec.Command(filepath.Join(filepath.Dir(exe), "zee-settings"), args...)
+	stderr := &tailWriter{max: settingsStderrMax}
+	cmd.Stderr = stderr
+	out, err := cmd.StdoutPipe()
+	if err == nil {
+		_, err = cmd.StdinPipe()
+	}
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		log.Errorf("open settings: %v", err)
+		alert.Warn("Could not open Settings.\n\n" + err.Error())
+		return
+	}
+	go func() {
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			if sc.Text() == "changed" {
+				select {
+				case settingsChanged <- struct{}{}:
+				default:
+				}
+			}
+		}
+		// Wait returns once the stderr copy is done, so the tail is complete.
+		if err := cmd.Wait(); err != nil {
+			tail := strings.TrimSpace(string(stderr.buf))
+			log.Errorf("settings window: %v: %s", err, tail)
+			alert.Warn("Settings closed with an error.\n\n" + cmp.Or(tail, err.Error()))
+		}
+	}()
+}
+
+// settingsPins are the settings zee's command line set for this run, as
+// zee-settings' -pin name=value.
+var settingsPins []string
+
+// settingsStderrMax bounds the zee-settings stderr that openSettings keeps.
+const settingsStderrMax = 2 << 10
+
+// tailWriter keeps the last max bytes written to it.
+type tailWriter struct {
+	max int
+	buf []byte
+}
+
+func (w *tailWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	if over := len(w.buf) - w.max; over > 0 {
+		w.buf = w.buf[over:]
+	}
+	return len(p), nil
+}
+
 // afterRecordCycle, when non-nil, is called by recordSessions at the end of each
 // record+transcribe cycle. Test-only hook (lets the harness know a cycle ended).
 var afterRecordCycle func()
@@ -962,21 +907,6 @@ var afterRecordCycle func()
 // busyAlert ensures at most one "busy" dialog is open at a time: a second denial
 // while it's showing only beeps, so rapid taps can't stack modal dialogs.
 var busyAlert atomic.Bool
-
-// guardBusy denies a user-initiated engine op while a record/inference cycle is
-// active — the fragile window in which the model ctx must not be swapped or
-// freed. It beeps immediately and pops one non-blocking dialog (the given
-// warning) explaining why. Returns true when the op was denied. Every user
-// action that touches the engine (record start, model/provider switch, device
-// switch, language change) funnels through here; internal callers (startup
-// restore, setup) use the raw functions and skip the guard.
-func guardBusy(warning string) bool {
-	if !isRecording.Load() {
-		return false
-	}
-	denyBusy(warning)
-	return true
-}
 
 // denyBusy is the denial itself — beep, one dialog, one log line — split out so
 // tryStartSession can claim the cycle atomically and still deny identically.
@@ -995,7 +925,7 @@ func denyBusy(warning string) {
 }
 
 // tryStartSession enqueues a fresh recording session unless a cycle is already
-// active (recording OR still transcribing) — in which case guardBusy denies it.
+// active (recording OR still transcribing) — in which case denyBusy denies it.
 // Returns the session it started, nil when it denied.
 // The hotkey and the tray "Start Recording" button both funnel through here, so
 // neither can queue an unattended recording that fires the instant inference ends.
@@ -1042,8 +972,8 @@ func recordSessions(getCapture func() audio.CaptureDevice, sessions <-chan recSe
 		isRecording.Store(true) // already set when the session came from tryStartSession
 		tray.SetRecording(true)
 		// The active post-transcribe profile, top-right; nothing for None.
-		pt, _ := posttranscribe.Resolve(config.Get().PostTranscribe)
-		overlay.SetTag(pt.Active, tagColor(pt.Active))
+		sess.Post = recordingPost()
+		overlay.SetTag(sess.Post.Active, tagColor(sess.Post.Active))
 		overlay.Show() // every path — hotkey, toggle, tray — funnels through here
 
 		done, err := handleRecording(capture, sess)
@@ -1199,7 +1129,7 @@ func ensureAutoPasteAccessibility() {
 func handleRecording(capture audio.CaptureDevice, sess recSession) (<-chan struct{}, error) {
 	clip.CancelRestore()
 
-	post, _ := posttranscribe.Resolve(config.Get().PostTranscribe)
+	post := sess.Post
 	configMu.Lock()
 	cfg := recordingConfig{
 		tr:        activeTranscriber,
@@ -1212,6 +1142,7 @@ func handleRecording(capture audio.CaptureDevice, sess recSession) (<-chan struc
 		tailWait:  time.Duration(config.Get().TailWaitMs) * time.Millisecond,
 	}
 	configMu.Unlock()
+
 	if cfg.post.Active != "" {
 		go posttranscribe.Warm(cfg.post)
 	}
@@ -1327,7 +1258,7 @@ func finishTranscription(sess transcriber.Session, clipCh chan clipSave, updates
 				// No key was sent at all: the provider's "invalid api key" is a
 				// symptom of the unreadable file, so lead with the real cause.
 				msg = "Transcription failed — credentials could not be read, so no API key was sent.\n\n" +
-					cerr.Error() + "\n\nFix it from the menu bar: Settings → Edit Credentials…\n\n" + closeErr.Error()
+					cerr.Error() + "\n\nFix it from the menu bar: Settings… → API keys.\n\n" + closeErr.Error()
 			}
 			if dir, err := persistLastRecording(); err == nil {
 				msg += "\n\nRecording saved to:\n" + dir
@@ -1344,6 +1275,7 @@ func finishTranscription(sess transcriber.Session, clipCh chan clipSave, updates
 	if closeErr == nil && result.HasText && !result.NoSpeech && cfg.post.Active != "" {
 		post = log.PostTranscript{Profile: cfg.post.Active, Provider: posttranscribe.Provider(cfg.post), Model: posttranscribe.Model(cfg.post)}
 		t := time.Now()
+		overlay.SetState(overlay.PostTranscribing)
 		out, err := posttranscribe.Rewrite(cfg.post, cfg.hints, result.Lang, text)
 		lat.PostTranscribeMs = float64(time.Since(t).Microseconds()) / 1000
 		// cfg.post is the config this recording started with: if the user
@@ -1463,116 +1395,11 @@ func finishTranscription(sess transcriber.Session, clipCh chan clipSave, updates
 	setLastRecording(result, cfg, "")
 }
 
-// postMenu lists the post-transcribe profiles with their tray tooltips. While
-// the local model is missing, each entry says so: "download 2.4 GB", or the
-// progress of the download that runs. While the selected model's provider has
-// no API key, the profiles are disabled, as the Model menu disables it.
-func postMenu(pt config.PostTranscribe) []tray.PostProfile {
-	noKey := posttranscribe.KeyMissing(posttranscribe.Provider(pt))
-	note := ""
-	if size, missing := posttranscribe.Missing(pt); missing {
-		note = "download " + size
-		if p := postDownload.Load(); p != nil {
-			note = "downloading " + *p
-		}
-	}
-	var ps []tray.PostProfile
-	for _, n := range posttranscribe.Profiles(pt) {
-		ps = append(ps, tray.PostProfile{Name: n, Tip: posttranscribe.Describe(pt, n), Note: note, NoKey: noKey})
-	}
-	return ps
-}
-
-// pickPost makes name the active post-transcribe profile ("" = None); it
-// applies from the next recording. A pick away from a local model frees it.
-func pickPost(name string) {
-	config.Update(func(s *config.Settings) {
-		s.PostTranscribe.Active = name
-		setTagColor(s, name) // a first pick gives the profile its colour
-	})
-	posttranscribe.Release(config.Get().PostTranscribe)
-	log.Info("post_transcribe: active=" + cmp.Or(name, "none"))
-}
-
-// postModels lists Post-Transcribe → Model in the transcription Model menu's
-// terms: ready, needs a download (with its size, or the progress of the one
-// that runs), or unavailable (no API key).
-func postModels(pt config.PostTranscribe) []tray.Model {
-	var ms []tray.Model
-	for _, c := range posttranscribe.Choices(pt) {
-		m := tray.Model{Provider: c.Provider, Group: c.Group, ModelID: c.Model, Label: c.Label,
-			Active: c.Provider == posttranscribe.Provider(pt) && c.Model == posttranscribe.Model(pt)}
-		target := pt
-		target.Provider, target.Model = c.Provider, c.Model
-		if posttranscribe.KeyMissing(c.Provider) {
-			m.State = tray.ModelUnavailable
-		} else if size, missing := posttranscribe.Missing(target); missing {
-			m.State, m.Detail = tray.ModelNeedsDownload, size
-			if p := postDownload.Load(); p != nil {
-				m.State, m.Detail = tray.ModelDownloading, *p
-			}
-		}
-		ms = append(ms, m)
-	}
-	return ms
-}
-
-// pickPostModel makes the rewrite run on provider and model from the next
-// recording, and frees a local model it moves off.
-func pickPostModel(provider, model string) {
-	config.Update(func(s *config.Settings) {
-		s.PostTranscribe.Provider, s.PostTranscribe.Model = provider, model
-	})
-	posttranscribe.Release(config.Get().PostTranscribe)
-	log.Info("post_transcribe: provider=" + provider + " model=" + model)
-}
-
-// postDownload is the progress of the local post-transcribe model download
-// that runs ("42%"); nil when none runs.
-var postDownload atomic.Pointer[string]
-
-// refreshPostTray re-renders both Post-Transcribe menus from the saved
-// config. Off the main thread only.
-func refreshPostTray() {
-	pt := config.Get().PostTranscribe
-	tray.SetPostTranscribe(postMenu(pt), resolvePost(pt).Active, nil)
-	tray.SetPostModels(postModels(pt), nil)
-}
-
-// downloadPostModel downloads the local model target runs on, with its
-// progress in the menus, then runs done (the pick that waited for it). A
-// click while a download runs is ignored.
-func downloadPostModel(target config.PostTranscribe, done func()) {
-	if !postDownload.CompareAndSwap(nil, ptr("0%")) {
-		return
-	}
-	refreshPostTray()
-	last := 0
-	err := posttranscribe.Download(target, func(f float64) {
-		if pct := int(f * 100); pct != last {
-			last = pct
-			postDownload.Store(ptr(fmt.Sprintf("%d%%", pct)))
-			refreshPostTray()
-		}
-	})
-	postDownload.Store(nil)
-	if err != nil {
-		log.Errorf("post_transcribe: model download: %v", err)
-		tray.SetError("Download failed: " + err.Error())
-		refreshPostTray()
-		return
-	}
-	done()
-	refreshPostTray()
-	alert.Info("The post-transcribe model is downloaded.\n\nIt runs from the next recording.")
-}
-
-func ptr[T any](v T) *T { return &v }
-
 // loadConfig loads config.json at startup and normalizes it. A file that
 // does not load runs on the defaults and is not saved over — config skips
 // every save, from here or any later setting change, until the user fixes the
-// file and picks Reload Config.
+// file and zee reloads it: after a save in the settings window, or at the next
+// start.
 func loadConfig() config.Settings {
 	if err := config.Load(); err != nil {
 		log.Warnf("settings: %v", err)
@@ -1591,15 +1418,19 @@ func normalizePost() config.Settings {
 	return config.Get()
 }
 
-// resolvePost is pt as config.json was just loaded: an unknown profile name is
-// warned about once per load (startup or Reload Config) and acts as None.
-// config.json keeps the name.
-func resolvePost(pt config.PostTranscribe) config.PostTranscribe {
-	r, ok := posttranscribe.Resolve(pt)
-	if !ok {
-		log.Warnf("post_transcribe: unknown profile %q, using none", pt.Active)
+// recordingPost is the post-transcribe config a recording that starts now
+// runs. With Auto it is the profile for the focused app, read now, at the
+// press: switching apps while speaking changes nothing. An unknown profile
+// name acts as None; config.json keeps the name.
+func recordingPost() config.PostTranscribe {
+	pt, _ := posttranscribe.Resolve(config.Get().PostTranscribe)
+	if pt.Active != posttranscribe.Auto {
+		return pt
 	}
-	return r
+	app := focus.Frontmost()
+	pt = posttranscribe.ForApp(pt, app.Name, app.BundleID)
+	log.Info(fmt.Sprintf("post_transcribe: auto app=%q profile=%s", app.String(), cmp.Or(pt.Active, "none")))
+	return pt
 }
 
 // heldBack reports whether a recording's text is pasted once at the end

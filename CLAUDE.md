@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Rules
 - **CHANGELOG.md** — do not touch it. It is written only at release time, by hand. Never add an entry for a fix, a feature, or anything else during normal work.
 - **No performance numbers in code comments** — they are machine-specific and go stale silently. Say *what* is slow and *why* ("-play blocks while it starts the audio hardware"). If a number really must appear in a comment, name the machine with it (e.g. "~47 ms on an M5 Pro").
-- **config.json is zee's state, not a user file** — the tray and `zee setup` write it. Anything caused by editing it by hand (lost edits, invalid values) is the user's responsibility: not a bug, no code, no review finding. Only exception: if it does not load at startup, zee never writes its defaults over it, so the user's settings survive.
+- **config.json is zee's state, not a user file** — the settings window (tray → Settings…) and `zee setup` write it. Anything caused by editing it by hand (lost edits, invalid values) is the user's responsibility: not a bug, no code, no review finding. Only exception: if it does not load at startup, zee never writes its defaults over it, so the user's settings survive.
 - **Clean package interface** — every package must expose a single, platform-neutral interface describing *what it provides*, defined once (typically in `<pkg>.go`). Public API, shared types, and guard logic live there; platform/provider files (build-tag variants) only implement the backend hooks. Never duplicate the public API across build-tag files (see `audio/`: `audio.go` owns the capture interface plus `PlayStart/PlayEnd/...`, platform files provide only the backends — `initSound`/`playOne` for playback, the malgo/pulse capture impls).
 
 ## Build & Run
@@ -70,8 +70,8 @@ overwriting. `BENCH_FILE=` overrides the destination.
 
 - `-debug-transcribe` - log every transcription to `transcribe_log.txt` and save its audio + transcript under `recordings/<timestamp>/` in the log dir — an eval corpus `make bench-local` can walk (diagnostic logging is always on)
 - `-format <mp3@16|mp3@64|flac>` - audio format (default: mp3@16)
-- `-lang <code>` - language code for transcription (default: en, also settable from tray menu)
-- `-device <name>` - use named microphone device (also switchable from tray menu)
+- `-lang <code>` - language code for transcription (default: en, also settable in the settings window)
+- `-device <name>` - use named microphone device (also settable in the settings window)
 - `zee setup` (or `-setup`) - interactive setup wizard: mic + live transcription test, hotkey capture + fire test, permissions, providers (multiple, each key live-tested), optional local post-transcribe (downloads its model)
 - `zee doctor` - zero-question health check: hold the configured hotkey, speak, release — verifies hotkey/mic/provider end to end with the saved config; exit code reflects health
 - `zee update` - download + verify the latest release, swap it into place, then re-run `zee setup` (macOS drops TCC grants when the ad-hoc-signed bundle changes; setup restores them). The tray's "Check for Updates" is notify-only
@@ -94,20 +94,22 @@ Option+Space keydown → record audio → encode (mode-based) → API call → c
 
 **Files:**
 - `main.go` - hotkey handling, audio capture, recording logic, panic recovery
-- `tray/` - system tray icon, menus (devices, providers, languages, auto-paste), dynamic icons
+- `tray/` - system tray icon and its menu: status, record, copy/save the last recording, **Settings…**, updates, quit
+- `cmd/zee-settings/` - the settings window (Wails v3; WebKitGTK on Linux), its own process next to the zee binary (in Zee.app: `Contents/MacOS/zee-settings`). The tray's Settings… starts it with `-from-zee` (it quits when zee does) and it is single-instance; it writes config.json / credentials.json, downloads local models, and prints `changed` after each save, on which zee reloads between record cycles
 - `encoder/` - AudioEncoder interface, FLAC, MP3, and Adaptive implementations
 - `transcriber/` - STT providers (Groq, OpenAI, Deepgram, Mistral, ElevenLabs) with shared TracedClient for HTTP timing metrics
 - `hotkey/` - global hotkey registration (Option+Space) with platform-specific backends
 - `clipboard/` - platform-specific clipboard and paste operations (Cmd+V / Ctrl+V)
 - `audio/` - platform-specific audio I/O: capture (malgo on macOS, PulseAudio on Linux) and feedback-tone playback (`PlayStart/PlayEnd/...`); on macOS playback goes through AVAudioPlayer (fire-and-forget, in-memory WAV, no app-managed device), capture through one malgo context + a private device-lifecycle lock. Also owns the PCM format converters used across packages: `WAVToPCM` / `PCMToWAV` / `PCMToF32` (S16LE → the −1..1 float32 the local engine consumes)
 - `setup/` - interactive setup wizard (`zee setup`) and health check (`zee doctor`): providers + API keys, device, TCC permissions, hotkey capture + fire test, live mic/provider verification; absorbed the former `doctor/`
+- `focus/` - the frontmost app (name + bundle ID, `NSWorkspace.frontmostApplication`, no permission); Auto post-transcribe picks a profile by it
 - `permissions/` - macOS TCC prompting (Microphone via AVFoundation, Accessibility via `AXIsProcessTrustedWithOptions`)
 - `internal/mp3/` - vendored shine-mp3 encoder (with mono fix)
 - `device.go` - microphone picker with arrow-key navigation
 - `vad.go` - voice activity detection using WebRTC VAD with debounced speech confirmation
 - `silence.go` - silence monitoring with warnings, repeat beeps, and auto-close (toggle mode)
 - `config/` - persistent settings (`config.json`) and vocabulary hints (`hints.txt`)
-- `posttranscribe/` - optional LLM rewrite of the transcript before paste (Groq chat completions, or a local GGUF via `internal/llama`); profiles are full prompt templates in `config.json`'s `post_transcribe.profiles`, seeded once from the embedded `defaults.json`
+- `posttranscribe/` - optional LLM rewrite of the transcript before paste (Groq or OpenAI chat completions, a local GGUF via `internal/llama`, or a user-defined command from `config.json`'s `post_transcribe.commands`: transcript on stdin, rewrite on stdout); profiles are full prompt templates in `config.json`'s `post_transcribe.profiles`, seeded once from the embedded `defaults.json`
 - `log.go` - diagnostic logging and panic capture to `diagnostics_log.txt`
 
 ## Design Philosophy
