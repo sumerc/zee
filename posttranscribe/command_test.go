@@ -2,6 +2,7 @@ package posttranscribe
 
 import (
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -92,5 +93,32 @@ func TestCommandChoices(t *testing.T) {
 	c.Model = "unknown"
 	if !CommandMissing(c) {
 		t.Error("a command not in commands is not missing")
+	}
+}
+
+// TestDefaultCommandsLocked: the default agent commands run with their tools
+// and the user's own agent setup off, so dictated text cannot make them act.
+func TestDefaultCommandsLocked(t *testing.T) {
+	want := map[string][]string{
+		"claude": {"--safe-mode", "--tools", "--strict-mcp-config", "--no-session-persistence"},
+		"codex": {"read-only", "shell_tool", "apps", "multi_agent", "goals", "plugins", `web_search="disabled"`,
+			"image_generation", "computer_use", "browser_use", "browser_use_external", "in_app_browser", "project_doc_max_bytes=0"},
+	}
+	for name, cmd := range DefaultCommands() {
+		flags, ok := want[cmd.Argv[0]]
+		if !ok {
+			t.Errorf("%s: no locked-flag list for %q", name, cmd.Argv[0])
+			continue
+		}
+		for _, f := range flags {
+			if !slices.Contains(cmd.Argv, f) {
+				t.Errorf("%s: argv lacks %q", name, f)
+			}
+		}
+		if cmd.Argv[0] == "claude" {
+			if i := slices.Index(cmd.Argv, "--tools"); i < 0 || i+1 >= len(cmd.Argv) || cmd.Argv[i+1] != "" {
+				t.Errorf("%s: --tools is not followed by \"\"", name)
+			}
+		}
 	}
 }

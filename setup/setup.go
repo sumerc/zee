@@ -627,6 +627,17 @@ func ensureAccessibility(reason string) bool {
 // on this Mac.
 func stepPostTranscribe() {
 	step(5, "Post-transcribe (optional)")
+	// Already on (any profile, any model, Auto): leave it as the user set it,
+	// only fetching its local model if that is missing (a new model version).
+	if pt := config.Get().PostTranscribe; pt.Active != "" {
+		if size, missing := posttranscribe.Missing(pt); missing &&
+			!(askYesNo(fmt.Sprintf("  Post-transcribe is on, but its model is not downloaded. Download it (%s)?", size), true) && downloadPostModel(pt)) {
+			fmt.Printf("  post-transcribe on: %s, but its model is not downloaded — the raw text is pasted until you download it (tray: Settings → Post-Transcribe → Model)\n", pt.Active)
+			return
+		}
+		fmt.Printf("  %s post-transcribe on: %s (Settings → Post-Transcribe in the tray)\n", tick(), pt.Active)
+		return
+	}
 	if !posttranscribe.LocalAvailable() {
 		fmt.Println("  The local model needs a Mac with Apple Silicon — skipped.")
 		return
@@ -649,26 +660,33 @@ func stepPostTranscribe() {
 		fmt.Println("  Skipped — turn it on later in Settings… → Post-processing.")
 		return
 	}
-	if missing {
-		fmt.Print("  Downloading")
-		last := -1
-		err := posttranscribe.Download(local, func(f float64) {
-			if pct := int(f * 100); pct/10 != last/10 {
-				last = pct
-				fmt.Printf(" %d%%", pct)
-			}
-		})
-		fmt.Println()
-		if err != nil {
-			fmt.Printf("  Download failed: %v (re-run `zee setup` to retry)\n", err)
-			return
-		}
+	if missing && !downloadPostModel(local) {
+		return
 	}
 	config.Update(func(s *config.Settings) {
 		s.PostTranscribe.Provider, s.PostTranscribe.Model = posttranscribe.ProviderLocal, ""
 		s.PostTranscribe.Active = "clean"
 	})
 	fmt.Println("  " + tick() + " post-transcribe on: clean, on this Mac")
+}
+
+// downloadPostModel downloads the local model pt runs on, with its progress;
+// false (and the reason printed) when it fails.
+func downloadPostModel(pt config.PostTranscribe) bool {
+	fmt.Print("  Downloading")
+	last := -1
+	err := posttranscribe.Download(pt, func(f float64) {
+		if pct := int(f * 100); pct/10 != last/10 {
+			last = pct
+			fmt.Printf(" %d%%", pct)
+		}
+	})
+	fmt.Println()
+	if err != nil {
+		fmt.Printf("  Download failed: %v (re-run `zee setup` to retry)\n", err)
+		return false
+	}
+	return true
 }
 
 func stepProviders(r *results) {

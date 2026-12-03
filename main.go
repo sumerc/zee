@@ -1418,6 +1418,9 @@ func normalizePost() config.Settings {
 	return config.Get()
 }
 
+// frontmost is focus.Frontmost, a variable so tests can name the app.
+var frontmost = focus.Frontmost
+
 // recordingPost is the post-transcribe config a recording that starts now
 // runs. With Auto it is the profile for the focused app, read now, at the
 // press: switching apps while speaking changes nothing. An unknown profile
@@ -1427,7 +1430,7 @@ func recordingPost() config.PostTranscribe {
 	if pt.Active != posttranscribe.Auto {
 		return pt
 	}
-	app := focus.Frontmost()
+	app := frontmost()
 	pt = posttranscribe.ForApp(pt, app.Name, app.BundleID)
 	log.Info(fmt.Sprintf("post_transcribe: auto app=%q profile=%s", app.String(), cmp.Or(pt.Active, "none")))
 	return pt

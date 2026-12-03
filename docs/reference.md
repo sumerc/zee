@@ -123,7 +123,7 @@ works with any provider for the transcription itself.
   ```json
   "commands": {
     "claude-haiku-5.5": {
-      "argv": ["claude", "-p", "--model", "claude-haiku-5-5", "--tools", "", "--strict-mcp-config",
+      "argv": ["claude", "-p", "--safe-mode", "--model", "claude-haiku-5-5", "--tools", "", "--strict-mcp-config",
                "--no-session-persistence", "--system-prompt", "{{prompt}}"],
       "timeout_s": 15
     }
@@ -143,7 +143,10 @@ works with any provider for the transcription itself.
     recorder waits for it: the next recording cannot start until it ends.
 
   The command does whatever its arguments allow. For an agent CLI, turn its
-  tools off (`--tools ""` above), or the dictated text can make it act.
+  tools off (`--tools ""` above), or the dictated text can make it act, and
+  keep your own agent setup out (`--safe-mode` above), or its instructions
+  join the prompt. `codex exec` has no flag for its global
+  `~/.codex/AGENTS.md`: the `codex-gpt-6.2-sol` default still sends it.
 
 Prompt variables, in Go template syntax — `{{.Name}}`, and
 `{{if .Name}}…{{end}}` to leave a part out when it is empty:

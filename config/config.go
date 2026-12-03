@@ -88,6 +88,7 @@ const defaultTailWaitMs = 50
 
 var (
 	mu      sync.Mutex
+	saveMu  sync.Mutex // serializes config.json writes; taken before mu, never inside it
 	current Settings
 	// loadFailed is set while config.json is there but did not read or parse
 	// at startup: the live settings are the defaults standing in for it, and
@@ -258,13 +259,20 @@ func Reload() (Settings, error) {
 func Update(fn func(*Settings)) {
 	mu.Lock()
 	fn(&current)
-	s, failed := current, loadFailed
+	failed := loadFailed
 	mu.Unlock()
 
 	if failed {
 		log.Warn("settings: config.json did not parse, not saving over it (fix it and restart zee)")
 		return
 	}
+	// One save at a time, each of the settings as they are now: two Updates
+	// that saved their own copies could write the older one last.
+	saveMu.Lock()
+	defer saveMu.Unlock()
+	mu.Lock()
+	s := current
+	mu.Unlock()
 	save(s)
 }
 

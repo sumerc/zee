@@ -13,6 +13,7 @@ import (
 	"zee/audio"
 	"zee/config"
 	"zee/encoder"
+	"zee/focus"
 	"zee/hotkey"
 	"zee/overlay"
 	"zee/posttranscribe"
@@ -342,8 +343,8 @@ func TestTagColor(t *testing.T) {
 	if pt.Profiles["clean"].Color != got || tagColor("clean") != got {
 		t.Errorf("clean = %q after reload, want its first colour %q kept", pt.Profiles["clean"].Color, got)
 	}
-	if c := pt.Profiles["professional"].Color; c != "" {
-		t.Errorf("professional = %q, want no colour for an unused profile", c)
+	if p, ok := pt.Profiles["polish"]; !ok || p.Color != "" {
+		t.Errorf("polish = %+v, %v; want the unused default profile kept without a colour", p, ok)
 	}
 }
 
@@ -459,5 +460,39 @@ func TestFinishTranscriptionHeldBackError(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: last text = %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// TestRecordingPostAuto: with Auto, a recording runs the profile whose
+// applications word is in the focused app, and None when there is none; a
+// profile picked by hand ignores the app.
+func TestRecordingPostAuto(t *testing.T) {
+	config.SetDir(t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	defer func(f func() focus.App) { frontmost = f }(frontmost)
+	config.Update(func(s *config.Settings) {
+		s.PostTranscribe.Profiles = posttranscribe.Defaults()
+		p := s.PostTranscribe.Profiles["polish"]
+		p.Applications = []string{"claude"}
+		s.PostTranscribe.Profiles["polish"] = p
+		s.PostTranscribe.Active = posttranscribe.Auto
+	})
+	for _, tc := range []struct {
+		app  focus.App
+		want string
+	}{
+		{focus.App{Name: "Claude", BundleID: "com.anthropic.claudefordesktop"}, "polish"},
+		{focus.App{Name: "Ghostty", BundleID: "com.mitchellh.ghostty"}, ""},
+	} {
+		frontmost = func() focus.App { return tc.app }
+		if got := recordingPost().Active; got != tc.want {
+			t.Errorf("Auto in %s = %q, want %q", tc.app.Name, got, tc.want)
+		}
+	}
+	config.Update(func(s *config.Settings) { s.PostTranscribe.Active = "clean" })
+	if got := recordingPost().Active; got != "clean" {
+		t.Errorf("clean picked by hand = %q in Ghostty, want clean", got)
 	}
 }
