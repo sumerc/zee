@@ -327,6 +327,12 @@ func run() {
 			flagPins[key] = flag.Lookup(name).Value.String()
 		}
 	}
+	// hints.txt is not read with -hints or -no-hints: the window says so.
+	if flagSet["no-hints"] {
+		flagPins["hints"] = "-no-hints"
+	} else if flagSet["hints"] {
+		flagPins["hints"] = "-hints"
+	}
 	// Validate format
 	switch *formatFlag {
 	case "mp3@16", "mp3@64", "flac":
@@ -847,6 +853,7 @@ func openSettings() {
 	go func() {
 		if err := serveSettings(out, in, settingsEdits, func(c settings.Change) (config.Settings, error) { return editSettings(c) }); err != nil {
 			log.Errorf("settings window: stopped reading it: %v", err)
+			alert.Warn("Settings closed: zee could not read a change from it (" + err.Error() + "). That change was not saved.")
 		}
 		// Whatever stopped the reading, the window must see zee go: with its
 		// stdin open, its next change would wait for a reply forever. On EOF

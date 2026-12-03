@@ -541,6 +541,7 @@ func download(id string) error {
 var pinFlags = map[string]string{
 	"save_recordings": "-debug-transcribe", "language": "-lang", "device": "-device",
 	"auto_paste": "-autopaste", "provider": "-provider", "model": "-model",
+	"hints": "", // its value is the flag, -hints or -no-hints: hints.txt is not read
 }
 
 // pins are what zee passed as -pin name=value: the settings its command
@@ -564,6 +565,9 @@ func applyPins(st *state) {
 			st.Provider = v
 		case "model":
 			st.Model = v
+		case "hints":
+			st.Pinned[k] = v
+			continue
 		default:
 			continue
 		}

@@ -255,11 +255,13 @@ func removeOrphanParts(dir string, m Model) {
 		if err != nil {
 			continue
 		}
-		busy := lockFile(f) != nil
-		f.Close()
-		if !busy {
+		// Removed while locked: a downloader that opens it meanwhile fails its
+		// same-file check once it gets the lock, instead of writing to an
+		// unlinked file.
+		if lockFile(f) == nil {
 			os.Remove(p)
 		}
+		f.Close()
 	}
 }
 

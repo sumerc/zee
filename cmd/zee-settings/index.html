@@ -784,11 +784,12 @@ function renderEngine() {
 // apply until zee starts without the flag.
 function lockPins() {
   const rows = {};
-  for (const [k, flag] of Object.entries(st.pinned || {})) (rows[k === "provider" ? "model" : k] ??= []).push(flag);
+  const ids = {provider: "model", hints: "edit_hints"};
+  for (const [k, flag] of Object.entries(st.pinned || {})) (rows[ids[k] || k] ??= []).push(flag);
   for (const [id, flags] of Object.entries(rows)) {
     const ctl = $(id);
     if (!ctl) continue;
-    (ctl.tagName === "INPUT" ? ctl : ctl.querySelector("button")).disabled = true;
+    (ctl.matches("input, button") ? ctl : ctl.querySelector("button")).disabled = true;
     const label = ctl.closest(".row").querySelector(".label");
     label.querySelector(".pin")?.remove();
     label.append(el("span", {className: "hint pin", textContent: `Set by ${flags.join(" and ")} for this run.`}));

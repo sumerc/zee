@@ -191,6 +191,17 @@ func TestApplyPins(t *testing.T) {
 	}
 }
 
+// TestApplyPinsHints: -no-hints (or -hints) pins the hints row with that flag.
+func TestApplyPinsHints(t *testing.T) {
+	defer func() { pins = map[string]string{} }()
+	pins = map[string]string{"hints": "-no-hints"}
+	var st state
+	applyPins(&st)
+	if st.Pinned["hints"] != "-no-hints" {
+		t.Errorf("Pinned = %v, want hints locked by -no-hints", st.Pinned)
+	}
+}
+
 // TestOpenHints: Edit hints.txt opens hints.txt, created with its example
 // words when there is none yet; the window writes no config.json.
 func TestOpenHints(t *testing.T) {
