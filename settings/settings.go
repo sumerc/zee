@@ -2,7 +2,9 @@
 // alone owns config.json and credentials.json: the window (cmd/zee-settings)
 // sends each Change to zee as a Request line on its stdout, zee applies it
 // (Apply, then to the running engine), saves once, and answers with a Reply
-// line on the window's stdin that holds the settings the window shows.
+// line on the window's stdin that holds the settings the window shows. The
+// window's Test button also runs in zee (RunTest), on the post-processing
+// state zee already holds.
 package settings
 
 import (
@@ -11,6 +13,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"zee/config"
 	"zee/hotkey"
@@ -20,19 +23,95 @@ import (
 )
 
 // Request is one line the window writes to zee. ID is not 0, and comes back
-// in its Reply.
+// in its Reply. It holds a Change, or with Test set, a test to run instead.
 type Request struct {
 	ID     int    `json:"id"`
 	Change Change `json:"change"`
+	Test   *Test  `json:"test,omitempty"`
 }
 
 // Reply is one line zee writes to the window: the settings as they are
 // now. With ID 0 it is the first one, sent when the window opens; else it
-// answers that Request, and Err says why the change was not saved.
+// answers that Request, and Err says why the change was not saved. The
+// answer to a Test holds only Test: it can come after later changes'
+// replies, so its Settings would be old.
 type Reply struct {
 	ID       int             `json:"id"`
 	Settings config.Settings `json:"settings"`
 	Err      string          `json:"err,omitempty"`
+	Test     *TestResult     `json:"test,omitempty"`
+}
+
+// Test is the window's Test button: testSample through the profile and model
+// the window shows (Active, Provider, Model), or with Line through that
+// command line, saved or not.
+type Test struct {
+	Active   string  `json:"active"`
+	Provider string  `json:"provider"`
+	Model    string  `json:"model"`
+	Line     *string `json:"line"`
+}
+
+// TestResult is what a Test did, as the page shows it: the profile it ran
+// with, the path of the command's program, the rewrite or why it failed,
+// and how long the rewrite took.
+type TestResult struct {
+	Profile string `json:"profile"`
+	Path    string `json:"path"`
+	Output  string `json:"output"`
+	Error   string `json:"error"`
+	Ms      int64  `json:"ms"`
+}
+
+// testSample is what Test rewrites: filler and a doubled word, so a working
+// model or command visibly changes it.
+const testSample = "um so this is uh a quick test of the the post processing command"
+
+// RunTest runs t on pt, zee's post-processing settings, as a recording
+// would: with the active profile, or clean (else the first profile) when
+// post-processing is off or Auto. A local model pt has loaded is used as it
+// is; RunTest leaves it loaded, and so does a model it loads.
+func RunTest(pt config.PostTranscribe, hints string, t Test) TestResult {
+	pt, _ = posttranscribe.Normalize(pt)
+	pt.Active, pt.Provider, pt.Model = t.Active, t.Provider, t.Model
+	names := posttranscribe.Profiles(pt)
+	if _, ok := pt.Profiles[pt.Active]; !ok || pt.Active == posttranscribe.Auto {
+		if len(names) == 0 {
+			return TestResult{Error: "There is no profile to test with."}
+		}
+		pt.Active = names[0]
+		if slices.Contains(names, "clean") {
+			pt.Active = "clean"
+		}
+	}
+	r := TestResult{Profile: pt.Active}
+	if t.Line != nil {
+		argv, err := SplitLine(*t.Line)
+		if err != nil {
+			r.Error = err.Error()
+			return r
+		}
+		const name = "test"
+		pt.Provider, pt.Model = posttranscribe.ProviderCommand, name
+		pt.Commands = map[string]config.Command{name: {Argv: argv}}
+	}
+	if pt.Provider == posttranscribe.ProviderCommand {
+		if cmd, ok := pt.Commands[pt.Model]; ok && len(cmd.Argv) > 0 {
+			var err error
+			if r.Path, err = posttranscribe.LookCommand(cmd.Argv[0]); err != nil {
+				r.Error = err.Error()
+				return r
+			}
+		}
+	}
+	start := time.Now()
+	out, err := posttranscribe.Rewrite(pt, hints, "en", testSample)
+	r.Ms = time.Since(start).Milliseconds()
+	r.Output = out
+	if err != nil {
+		r.Error = err.Error()
+	}
+	return r
 }
 
 // Change is one edit from the window: the fields it sets, by JSON name.

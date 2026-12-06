@@ -851,7 +851,7 @@ func openSettings() {
 		return
 	}
 	go func() {
-		if err := serveSettings(out, in, settingsEdits, func(c settings.Change) (config.Settings, error) { return editSettings(c) }); err != nil {
+		if err := serveSettings(out, in, settingsEdits, func(c settings.Change) (config.Settings, error) { return editSettings(c) }, testPost); err != nil {
 			log.Errorf("settings window: stopped reading it: %v", err)
 			alert.Warn("Settings closed: zee could not read a change from it (" + err.Error() + "). That change was not saved.")
 		}
@@ -878,17 +878,32 @@ const settingsLineMax = 1 << 20
 // first with the settings as they are, then each request with the settings
 // after it. edit runs on the record loop, which takes it from edits; the
 // reply is written here, so a window that stops reading never holds up a
-// recording. Lines that are not requests are other output, and skipped. It
-// returns why it stopped reading r: nil at EOF, else the read error (a line
-// over settingsLineMax).
-func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(settings.Change) (config.Settings, error)) error {
+// recording. A test runs on its own goroutine, neither on the record loop
+// nor in this loop: a command can take seconds, and the window's changes
+// are answered meanwhile. Lines that are not requests are other output, and
+// skipped. It returns why it stopped reading r: nil at EOF, else the read
+// error (a line over settingsLineMax).
+func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(settings.Change) (config.Settings, error), test func(settings.Test) settings.TestResult) error {
+	var encMu sync.Mutex // a test answers from its own goroutine
 	enc := json.NewEncoder(w)
-	enc.Encode(settings.Reply{Settings: config.Get()})
+	reply := func(rep settings.Reply) {
+		encMu.Lock()
+		defer encMu.Unlock()
+		enc.Encode(rep)
+	}
+	reply(settings.Reply{Settings: config.Get()})
 	sc := bufio.NewScanner(r)
 	sc.Buffer(nil, settingsLineMax)
 	for sc.Scan() {
 		var req settings.Request
 		if json.Unmarshal(sc.Bytes(), &req) != nil || req.ID == 0 {
+			continue
+		}
+		if req.Test != nil {
+			go func() {
+				res := test(*req.Test)
+				reply(settings.Reply{ID: req.ID, Test: &res})
+			}()
 			continue
 		}
 		done := make(chan settings.Reply, 1)
@@ -901,9 +916,19 @@ func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(sett
 			}
 			done <- rep
 		}
-		enc.Encode(<-done)
+		reply(<-done)
 	}
 	return sc.Err()
+}
+
+// testPost runs the settings window's Test in zee, on zee's post-processing
+// state: a local model zee holds is used as it is, not loaded a second time
+// in the window. Afterwards it frees what the settings do not use, as a
+// recording does after its rewrite.
+func testPost(t settings.Test) settings.TestResult {
+	r := settings.RunTest(config.Get().PostTranscribe, config.GetHints(), t)
+	posttranscribe.Release(config.Get().PostTranscribe)
+	return r
 }
 
 // flagPins are the settings zee's command line set for this run, by their

@@ -8,6 +8,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"crypto/sha256"
 	"embed"
 	"encoding/json"
@@ -322,7 +323,9 @@ func connect(in io.Reader, out io.Writer, gone func()) *conn {
 				continue
 			}
 			c.mu.Lock()
-			c.settings = r.Settings
+			if r.Test == nil { // a test's answer carries no settings
+				c.settings = r.Settings
+			}
 			if ch := c.waiting[r.ID]; ch != nil {
 				delete(c.waiting, r.ID)
 				ch <- r
@@ -359,20 +362,20 @@ func (c *conn) get() config.Settings {
 	return c.settings
 }
 
-// send asks zee to make change ch, and returns once zee saved it (or why
-// it did not).
-func (c *conn) send(ch settings.Change) error {
+// ask sends req to zee under a new ID and returns zee's reply. gone is the
+// error when zee quit before it answered.
+func (c *conn) ask(req settings.Request, gone string) (settings.Reply, error) {
 	c.mu.Lock()
 	if c.gone {
 		c.mu.Unlock()
-		return errors.New("Zee quit, so nothing is saved.")
+		return settings.Reply{}, errors.New(gone)
 	}
 	c.next++
-	id := c.next
+	req.ID = c.next
 	reply := make(chan settings.Reply, 1)
-	c.waiting[id] = reply
+	c.waiting[req.ID] = reply
 	c.mu.Unlock()
-	line, err := json.Marshal(settings.Request{ID: id, Change: ch})
+	line, err := json.Marshal(req)
 	if err == nil {
 		c.outMu.Lock()
 		_, err = c.out.Write(append(line, '\n'))
@@ -380,18 +383,38 @@ func (c *conn) send(ch settings.Change) error {
 	}
 	if err != nil {
 		c.mu.Lock()
-		delete(c.waiting, id)
+		delete(c.waiting, req.ID)
 		c.mu.Unlock()
-		return err
+		return settings.Reply{}, err
 	}
 	r, ok := <-reply
 	if !ok {
-		return errors.New("Zee quit before it saved the change.")
+		return r, errors.New(gone)
 	}
-	if r.Err != "" {
-		return errors.New(r.Err)
+	return r, nil
+}
+
+// send asks zee to make change ch, and returns once zee saved it (or why
+// it did not).
+func (c *conn) send(ch settings.Change) error {
+	r, err := c.ask(settings.Request{Change: ch}, "Zee quit, so the change is not saved.")
+	if err == nil && r.Err != "" {
+		err = errors.New(r.Err)
 	}
-	return nil
+	return err
+}
+
+// test asks zee to run t: zee holds the post-processing state, a loaded
+// local model included, so the window never loads one of its own.
+func (c *conn) test(t settings.Test) settings.TestResult {
+	r, err := c.ask(settings.Request{Test: &t}, "Zee quit, so nothing was tested.")
+	switch {
+	case err != nil:
+		return settings.TestResult{Error: err.Error()}
+	case r.Test == nil:
+		return settings.TestResult{Error: cmp.Or(r.Err, "Zee did not run the test.")}
+	}
+	return *r.Test
 }
 
 // cfg is the settings the window shows: zee's.
@@ -430,67 +453,6 @@ func mics() []string {
 		names = append(names, d.Name)
 	}
 	return names
-}
-
-// testSample is what Test sends through a command: filler and a doubled
-// word, so a working command visibly changes it.
-const testSample = "um so this is uh a quick test of the the post processing command"
-
-type testResult struct {
-	Profile string `json:"profile"`
-	Path    string `json:"path"`
-	Output  string `json:"output"`
-	Error   string `json:"error"`
-	Ms      int64  `json:"ms"`
-}
-
-// testEngine runs testSample through the active profile (or clean, or the
-// first one, when post-processing is off or Auto) as zee would. With a line
-// it runs that command line, saved or not; without, the saved model.
-func testEngine(line *string) testResult {
-	pt, _ := posttranscribe.Normalize(cfg().PostTranscribe)
-	names := posttranscribe.Profiles(pt)
-	if _, ok := pt.Profiles[pt.Active]; !ok || pt.Active == posttranscribe.Auto {
-		if len(names) == 0 {
-			return testResult{Error: "There is no profile to test with."}
-		}
-		pt.Active = names[0]
-		if slices.Contains(names, "clean") {
-			pt.Active = "clean"
-		}
-	}
-	r := testResult{Profile: pt.Active}
-	if line != nil {
-		argv, err := settings.SplitLine(*line)
-		if err != nil {
-			r.Error = err.Error()
-			return r
-		}
-		const name = "test"
-		pt.Provider, pt.Model = posttranscribe.ProviderCommand, name
-		pt.Commands = map[string]config.Command{name: {Argv: argv}}
-	}
-	if pt.Provider == posttranscribe.ProviderCommand {
-		if cmd, ok := pt.Commands[pt.Model]; ok && len(cmd.Argv) > 0 {
-			var err error
-			if r.Path, err = posttranscribe.LookCommand(cmd.Argv[0]); err != nil {
-				r.Error = err.Error()
-				return r
-			}
-		}
-	}
-	start := time.Now()
-	out, err := posttranscribe.Rewrite(pt, config.GetHints(), "en", testSample)
-	r.Ms = time.Since(start).Milliseconds()
-	r.Output = out
-	if err != nil {
-		r.Error = err.Error()
-	}
-	// A local model loaded for the test is not kept in this window's memory.
-	off := pt
-	off.Active = ""
-	posttranscribe.Release(off)
-	return r
 }
 
 // dl is one model download as the page sees it. Err is set when it failed;
@@ -642,11 +604,15 @@ func api() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write([]byte(config.APIKey(r.URL.Query().Get("provider"))))
 	})
+	// Test runs in zee, on the model zee runs (see conn.test).
 	mux.HandleFunc("POST /api/test", func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ Line *string }
-		json.NewDecoder(r.Body).Decode(&req)
+		var t settings.Test
+		if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(testEngine(req.Line))
+		json.NewEncoder(w).Encode(zee.test(t))
 	})
 	// A download starts (or resumes), or with Cancel stops; a stopped one
 	// keeps its .part file to resume from.

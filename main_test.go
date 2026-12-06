@@ -579,7 +579,7 @@ func TestSettingsEditsKeepWriteBacks(t *testing.T) {
 	reqR, reqW := io.Pipe()
 	repR, repW := io.Pipe()
 	defer reqW.Close()
-	go serveSettings(reqR, repW, edits, func(c settings.Change) (config.Settings, error) { return applyEdit(c, run) })
+	go serveSettings(reqR, repW, edits, func(c settings.Change) (config.Settings, error) { return applyEdit(c, run) }, nil)
 	dec := json.NewDecoder(repR)
 	read := func() settings.Reply {
 		var r settings.Reply
@@ -612,6 +612,56 @@ func TestSettingsEditsKeepWriteBacks(t *testing.T) {
 	}
 	if r := send(3, `{"profile":{"name":"gone","prompt":"x"}}`); r.ID != 3 || !strings.Contains(r.Err, "No profile") {
 		t.Errorf("refused change: %+v", r)
+	}
+}
+
+// TestSettingsTestOffLoop: the window's Test runs in zee, but neither on the
+// record loop nor in the request loop: while a slow test runs, a change is
+// still applied and answered, and the test's answer comes after it.
+func TestSettingsTestOffLoop(t *testing.T) {
+	config.SetDir(t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	edits := make(chan func())
+	defer close(edits)
+	go func() {
+		for f := range edits {
+			f()
+		}
+	}()
+	release := make(chan struct{})
+	got := make(chan settings.Test, 1)
+	test := func(tt settings.Test) settings.TestResult {
+		got <- tt
+		<-release // a command that takes a while
+		return settings.TestResult{Profile: tt.Active, Output: "rewritten"}
+	}
+	reqR, reqW := io.Pipe()
+	repR, repW := io.Pipe()
+	defer reqW.Close()
+	go serveSettings(reqR, repW, edits, func(c settings.Change) (config.Settings, error) { return applyEdit(c, func(*config.Settings) {}) }, test)
+	dec := json.NewDecoder(repR)
+	read := func() settings.Reply {
+		var r settings.Reply
+		if err := dec.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	read() // the settings at open
+
+	fmt.Fprintln(reqW, `{"id":1,"test":{"active":"clean","provider":"command","model":"x","line":"printf hi"}}`)
+	if tt := <-got; tt.Active != "clean" || tt.Provider != "command" || tt.Model != "x" || tt.Line == nil || *tt.Line != "printf hi" {
+		t.Errorf("test request %+v", tt)
+	}
+	fmt.Fprintln(reqW, `{"id":2,"change":{"language":"tr"}}`)
+	if r := read(); r.ID != 2 || r.Err != "" || r.Settings.Language != "tr" || r.Test != nil {
+		t.Fatalf("reply %+v, want the change answered while the test runs", r)
+	}
+	close(release)
+	if r := read(); r.ID != 1 || r.Test == nil || r.Test.Output != "rewritten" || r.Test.Profile != "clean" {
+		t.Errorf("test reply %+v", r)
 	}
 }
 
@@ -673,7 +723,7 @@ func TestServeSettingsLineTooLong(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := `{"id":1,"change":{"profile":{"name":"x","prompt":"` + strings.Repeat("a", settingsLineMax) + `"}}}` + "\n"
-	err := serveSettings(strings.NewReader(line), io.Discard, nil, nil)
+	err := serveSettings(strings.NewReader(line), io.Discard, nil, nil, nil)
 	if !errors.Is(err, bufio.ErrTooLong) {
 		t.Errorf("err = %v, want bufio.ErrTooLong", err)
 	}

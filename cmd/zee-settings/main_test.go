@@ -26,11 +26,15 @@ func post(t *testing.T, body string) (int, string) {
 
 // fakeZee stands in for zee on the window's pipe: it sends s, then applies
 // each change as zee does (settings.Apply, then run for what the engine
-// corrects) and answers with the result.
-func fakeZee(t *testing.T, s config.Settings, run func(*config.Settings)) {
+// corrects) and answers with the result. A test request goes to test, or
+// with test nil, to settings.RunTest on s, as zee runs it.
+func fakeZee(t *testing.T, s config.Settings, run func(*config.Settings), test func(settings.Test) settings.TestResult) {
 	reqR, reqW := io.Pipe() // window → zee
 	repR, repW := io.Pipe() // zee → window
 	zee = connect(repR, reqW, func() {})
+	if test == nil {
+		test = func(tt settings.Test) settings.TestResult { return settings.RunTest(s.PostTranscribe, "", tt) }
+	}
 	go func() {
 		enc := json.NewEncoder(repW)
 		enc.Encode(settings.Reply{Settings: s})
@@ -38,6 +42,11 @@ func fakeZee(t *testing.T, s config.Settings, run func(*config.Settings)) {
 		for sc.Scan() {
 			var req settings.Request
 			json.Unmarshal(sc.Bytes(), &req)
+			if req.Test != nil {
+				res := test(*req.Test)
+				enc.Encode(settings.Reply{ID: req.ID, Test: &res})
+				continue
+			}
 			r := settings.Reply{ID: req.ID}
 			next := s
 			if err := settings.Apply(&next, req.Change); err != nil {
@@ -55,6 +64,19 @@ func fakeZee(t *testing.T, s config.Settings, run func(*config.Settings)) {
 	t.Cleanup(func() { repW.Close(); reqR.Close() })
 }
 
+// postTest presses Test: it posts body to /api/test and returns the result
+// the page shows.
+func postTest(t *testing.T, body string) settings.TestResult {
+	t.Helper()
+	w := httptest.NewRecorder()
+	api().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/test", strings.NewReader(body)))
+	var r settings.TestResult
+	if err := json.Unmarshal(w.Body.Bytes(), &r); w.Code != 200 || err != nil {
+		t.Fatalf("test: %d %s", w.Code, w.Body)
+	}
+	return r
+}
+
 // TestChangeGoesToZee: a change goes to zee and the page shows what zee
 // saved, write-back included; the window writes no config.json, and a
 // refused change comes back as the page's error.
@@ -65,7 +87,7 @@ func TestChangeGoesToZee(t *testing.T) {
 	keep := hotkey.Combo{Mods: []string{"ctrl"}, Key: 2, Label: "kept"}
 	fakeZee(t, config.Settings{Hotkey: keep}, func(s *config.Settings) {
 		s.Hotkey = keep // zee could not register the new one
-	})
+	}, nil)
 
 	code, body := post(t, `{"hotkey":{"mods":["alt"],"key":4,"label":"new"},"auto_paste":true}`)
 	var st state
@@ -83,14 +105,15 @@ func TestChangeGoesToZee(t *testing.T) {
 	}
 }
 
-// TestKeys: a key goes through zee to credentials.json, the page only ever
-// sees whether it is set, and an unreadable credentials.json is never
-// written over.
+// TestKeys: a key goes through zee to credentials.json; the page's state
+// holds only whether it is set and its first and last four characters, the
+// full key comes only from GET /api/key (the eye button); and an unreadable
+// credentials.json is never written over.
 func TestKeys(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ZEE_CONFIG_DIR", dir)
 	config.SetDir("")
-	fakeZee(t, config.Settings{}, nil)
+	fakeZee(t, config.Settings{}, nil, nil)
 	set := func(body string) bool {
 		var st state
 		if err := json.Unmarshal([]byte(body), &st); err != nil {
@@ -138,8 +161,8 @@ func TestKeys(t *testing.T) {
 	}
 }
 
-// TestTestEngine: Test runs a command line, saved or not, through the
-// settings zee sent.
+// TestTestEngine: Test goes to zee and runs a command line, saved or not,
+// with the clean profile when post-processing is off.
 func TestTestEngine(t *testing.T) {
 	t.Setenv("ZEE_CONFIG_DIR", t.TempDir())
 	config.SetDir("")
@@ -147,15 +170,42 @@ func TestTestEngine(t *testing.T) {
 	if err := settings.Apply(&s, settings.Change{Command: &settings.CommandEdit{Name: "echo", New: true, Line: "printf done"}}); err != nil {
 		t.Fatal(err)
 	}
-	fakeZee(t, s, nil)
-	if r := testEngine(nil); r.Error != "" || r.Output != "done" || r.Path == "" {
+	fakeZee(t, s, nil, nil)
+	if r := postTest(t, `{"provider":"command","model":"echo"}`); r.Error != "" || r.Output != "done" || r.Path == "" || r.Profile != "clean" {
 		t.Errorf("test the saved command: %+v", r)
 	}
-	if r := testEngine(ptr("printf other")); r.Error != "" || r.Output != "other" {
+	if r := postTest(t, `{"provider":"command","model":"echo","line":"printf other"}`); r.Error != "" || r.Output != "other" {
 		t.Errorf("test printf: %+v", r)
 	}
-	if r := testEngine(ptr("no-such-program-zee")); !strings.Contains(r.Error, "not found") {
+	if r := postTest(t, `{"provider":"command","model":"echo","line":"no-such-program-zee"}`); !strings.Contains(r.Error, "not found") {
 		t.Errorf("test missing program: %+v", r)
+	}
+}
+
+// TestTestRunsInZee: the window never runs a test itself (that would load
+// a local model a second time, beside zee's): zee gets the profile and model
+// the page shows, and the page shows zee's answer. The answer leaves the
+// settings the window shows as they were.
+func TestTestRunsInZee(t *testing.T) {
+	t.Setenv("ZEE_CONFIG_DIR", t.TempDir())
+	config.SetDir("")
+	var s config.Settings
+	if err := settings.Apply(&s, settings.Change{Command: &settings.CommandEdit{Name: "echo", New: true, Line: "printf done"}}); err != nil {
+		t.Fatal(err)
+	}
+	var got []settings.Test
+	fakeZee(t, s, nil, func(tt settings.Test) settings.TestResult {
+		got = append(got, tt)
+		return settings.TestResult{Profile: "zee", Output: "from zee"}
+	})
+	if r := postTest(t, `{"active":"clean","provider":"command","model":"echo"}`); r.Output != "from zee" || r.Profile != "zee" {
+		t.Errorf("page shows %+v, want zee's answer: the window ran the test itself", r)
+	}
+	if want := (settings.Test{Active: "clean", Provider: "command", Model: "echo"}); len(got) != 1 || got[0] != want {
+		t.Errorf("zee got %+v, want [%+v]", got, want)
+	}
+	if c := cfg().PostTranscribe.Commands["echo"]; len(c.Argv) == 0 {
+		t.Errorf("after the test the window shows settings %+v, want zee's", cfg())
 	}
 }
 

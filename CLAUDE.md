@@ -96,7 +96,7 @@ Option+Space keydown → record audio → encode (mode-based) → API call → c
 - `main.go` - hotkey handling, audio capture, recording logic, panic recovery
 - `tray/` - system tray icon and its menu: status, record, copy/save the last recording, **Settings…**, updates, quit
 - `cmd/zee-settings/` - the settings window (Wails v3; WebKitGTK on Linux), its own process next to the zee binary (in Zee.app: `Contents/MacOS/zee-settings`). The tray's Settings… starts it with `-from-zee` (required; it quits when zee does) and it is single-instance. zee is the only writer of config.json and credentials.json: the window sends each change to zee on its stdout, zee applies it on the record loop between record cycles, saves once and sends back the settings to show on the window's stdin (`settings/` holds the change and its line protocol). The window downloads local models through `localmodel`'s per-model download jobs
-- `settings/` - the settings window's changes: `Change`, `Apply` (check + apply to a `config.Settings`; a key goes to credentials.json), and the `Request`/`Reply` lines between the window and zee
+- `settings/` - the settings window's changes: `Change`, `Apply` (check + apply to a `config.Settings`; a key goes to credentials.json), the `Request`/`Reply` lines between the window and zee, and `RunTest`, the window's Test button, which zee runs on its own post-processing state (a resident local model is not loaded a second time in the window)
 - `encoder/` - AudioEncoder interface, FLAC, MP3, and Adaptive implementations
 - `transcriber/` - STT providers (Groq, OpenAI, Deepgram, Mistral, ElevenLabs) with shared TracedClient for HTTP timing metrics
 - `hotkey/` - global hotkey registration (Option+Space) with platform-specific backends

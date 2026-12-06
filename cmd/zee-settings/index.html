@@ -744,7 +744,11 @@ function renderEngine() {
   test.onclick = async () => {
     const k = key();
     engineTest = {key: k, r: "running"}; showTest(); test.disabled = true;
-    const r = await (await fetch("/api/test", {method: "POST", body: JSON.stringify(box ? {line: box.value} : {})})).json();
+    // zee runs it on the profile and model shown here; with a typed command,
+    // on that command line.
+    const body = {active: st.post_active, provider: st.post_provider, model: st.post_model};
+    if (box) body.line = box.value;
+    const r = await (await fetch("/api/test", {method: "POST", body: JSON.stringify(body)})).json();
     test.disabled = false;
     if (engineTest?.key === k) { engineTest.r = r; showTest(); }
   };
@@ -824,8 +828,10 @@ let focusKey = null;
 const openKeys = provider => { focusKey = provider; document.querySelector('[data-tab=keys]').click(); renderKeys(); };
 
 // renderKeys lists the cloud providers, each with its key field always on
-// the right. The page never gets a saved key, only whether one is set: a set
-// key shows as dots, and pasting a new one replaces it on Save or Enter.
+// the right. For a saved key the page gets only whether one is set and its
+// first and last four characters (its hint; dots for a key too short for
+// one). The full key comes only from GET /api/key, when the eye button asks
+// for it. Pasting a new key replaces the saved one on Save or Enter.
 const EYE = '<svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
 const EYE_OFF = '<svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/></svg>';
 function renderKeys() {
