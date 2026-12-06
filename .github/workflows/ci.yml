@@ -7,25 +7,24 @@ on:
     branches: [main]
 
 jobs:
+  # macOS only: zee is released for macOS alone, and its darwin code (overlay,
+  # tray, paste, the settings window) never compiles on Linux.
   test:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26'
 
-      # The settings window (cmd/zee-settings, Wails v3) builds against GTK4
-      # and WebKitGTK 6.0 on Linux.
-      - name: Install GTK4 and WebKitGTK
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
-
       - name: Run tests
         run: make test
 
       - name: Build
-        run: go build -o zee
+        run: make build
 
   integration:
     runs-on: macos-latest
