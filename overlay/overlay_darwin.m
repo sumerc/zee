@@ -48,6 +48,8 @@
 #define TAG_FILL    0.25 // pill fill: the colour darkened to this much
 #define TAG_RIGHT  (PANEL_W - INSET - 7.0)
 #define TAG_MAX_W  (TAG_RIGHT - (PANEL_W + DOT) / 2 - 8.0)
+// The mode pill mirrors the tag at the top-left: same row, same height.
+#define MODE_LEFT  (INSET + 7.0)
 
 #define ROW_DOT    13.0
 #define ROW_LABEL  34.0
@@ -73,6 +75,8 @@ static BOOL          gVisible;
 static BOOL          gMeterShown = YES;
 static CALayer      *gTag;     // pill behind gTagText; hidden when there is no tag
 static CATextLayer  *gTagText;
+static CALayer      *gMode;    // the mode pill ("auto"); hidden when there is none
+static CATextLayer  *gModeText;
 
 static void onMain(void (^block)(void)) {
 	if ([NSThread isMainThread]) block();
@@ -135,6 +139,18 @@ static void layoutStatus(NSString *text) {
 
 static NSFont *tagFont(void) {
 	return [NSFont systemFontOfSize:TAG_FONT weight:NSFontWeightSemibold];
+}
+
+// layoutMode left-aligns the mode pill at the dot's row, as layoutTag does
+// the tag on the right, so neither reaches the label row below.
+static void layoutMode(void) {
+	NSString *text = (NSString *)gModeText.string ?: @"";
+	gMode.hidden = text.length == 0;
+	if (gMode.hidden) return;
+	CGSize sz = [text sizeWithAttributes:@{NSFontAttributeName: tagFont()}];
+	CGFloat w = fmin(ceil(sz.width) + 2 * TAG_PAD_X, TAG_MAX_W);
+	gMode.frame = CGRectMake(MODE_LEFT, rowY(ROW_DOT) - TAG_H / 2, w, TAG_H);
+	gModeText.frame = CGRectMake(TAG_PAD_X, (TAG_H - ceil(sz.height)) / 2, w - 2 * TAG_PAD_X, ceil(sz.height));
 }
 
 // layoutTag right-aligns the pill at the dot's row and sizes it to its text.
@@ -221,8 +237,10 @@ static void syncToScreen(void) {
 	gMeter.frame = bounds;
 	gLabel.contentsScale = screen.backingScaleFactor;
 	gTagText.contentsScale = screen.backingScaleFactor;
+	gModeText.contentsScale = screen.backingScaleFactor;
 	layoutStatus((NSString *)gLabel.string ?: @"Recording");
 	layoutTag();
+	layoutMode();
 	layoutBars();
 	[CATransaction commit];
 }
@@ -286,6 +304,23 @@ static void buildPanel(void) {
 	gTagText.alignmentMode = kCAAlignmentCenter;
 	gTagText.string = @"";
 	[gTag addSublayer:gTagText];
+	// The mode pill: quiet grey, no glow, so the profile's colour stays the
+	// one that stands out.
+	gMode = [CALayer layer];
+	gMode.cornerRadius = TAG_H / 2;
+	gMode.hidden = YES;
+	gMode.borderWidth = 1.0;
+	gMode.borderColor = [NSColor colorWithWhite:0.55 alpha:1.0].CGColor;
+	gMode.backgroundColor = [NSColor colorWithWhite:0.14 alpha:1.0].CGColor;
+	[gContent addSublayer:gMode];
+	gModeText = [CATextLayer layer];
+	gModeText.font = (CFTypeRef)tagFont();
+	gModeText.fontSize = TAG_FONT;
+	gModeText.foregroundColor = [NSColor colorWithWhite:0.85 alpha:1.0].CGColor;
+	gModeText.truncationMode = kCATruncationEnd;
+	gModeText.alignmentMode = kCAAlignmentCenter;
+	gModeText.string = @"";
+	[gMode addSublayer:gModeText];
 
 	gMeter = [CALayer layer];
 	[gContent addSublayer:gMeter];
@@ -425,6 +460,18 @@ void zeeOverlaySetTag(const char *text, double r, double g, double b) {
 		gTag.borderColor = pure;
 		gTag.backgroundColor = [NSColor colorWithSRGBRed:r * TAG_FILL green:g * TAG_FILL blue:b * TAG_FILL alpha:1.0].CGColor;
 		layoutTag();
+		[CATransaction commit];
+	});
+}
+
+void zeeOverlaySetMode(const char *text) {
+	NSString *str = [NSString stringWithUTF8String:text];
+	onMain(^{
+		buildPanel();
+		[CATransaction begin];
+		[CATransaction setDisableActions:YES];
+		gModeText.string = str;
+		layoutMode();
 		[CATransaction commit];
 	});
 }

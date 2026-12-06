@@ -10,6 +10,7 @@ void zeeOverlayHide(void);
 void zeeOverlaySetState(const char *label, double r, double g, double b, int showMeter);
 void zeeOverlayPushLevel(float v);
 void zeeOverlaySetTag(const char *text, double r, double g, double b);
+void zeeOverlaySetMode(const char *text);
 void zeeOverlayRun(void);
 */
 import "C"
@@ -36,4 +37,10 @@ func setTag(text string, r, g, b float64) {
 	c := C.CString(text)
 	defer C.free(unsafe.Pointer(c))
 	C.zeeOverlaySetTag(c, C.double(r), C.double(g), C.double(b))
+}
+
+func setMode(text string) {
+	c := C.CString(text)
+	defer C.free(unsafe.Pointer(c))
+	C.zeeOverlaySetMode(c)
 }

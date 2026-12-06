@@ -710,7 +710,9 @@ func main() {
 		Name:   "Zee Settings",
 		Icon:   icon,
 		Assets: application.AssetOptions{Handler: api()},
-		Mac:    application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
+		// Accessory: no Dock icon for a window that belongs to zee's tray icon.
+		// The default menu stays, so Cmd+C/V/Z keep working in its fields.
+		Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true, ActivationPolicy: application.ActivationPolicyAccessory},
 		// One window per config: opening Settings again brings it to the front.
 		SingleInstance: &application.SingleInstanceOptions{
 			// Wails names a lock file after it, so no path separators.

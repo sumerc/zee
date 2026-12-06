@@ -152,3 +152,8 @@ func parseHex(s string) (r, g, b float64, ok bool) {
 // standalone tools need it — inside zee the tray already owns the main loop,
 // and every call above dispatches onto it.
 func Run() { run() }
+
+// SetMode shows a small grey label in the panel's top-left corner, mirroring
+// the tag: how the tag was chosen ("auto"), or nothing when text is "". Like
+// the tag, it outlives Show/Hide and state changes until set again.
+func SetMode(text string) { setMode(text) }

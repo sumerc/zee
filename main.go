@@ -1051,6 +1051,13 @@ func runSession(getCapture func() audio.CaptureDevice, sess recSession) {
 	// The active post-transcribe profile, top-right; nothing for None.
 	sess.Post = recordingPost()
 	overlay.SetTag(sess.Post.Active, tagColor(sess.Post.Active))
+	// With Auto, "auto" sits opposite the profile it picked (or alone, when no
+	// profile matched the app).
+	mode := ""
+	if pt, _ := posttranscribe.Resolve(config.Get().PostTranscribe); pt.Active == posttranscribe.Auto {
+		mode = "auto"
+	}
+	overlay.SetMode(mode)
 	overlay.Show() // every path — hotkey, toggle, tray — funnels through here
 
 	done, err := handleRecording(capture, sess)

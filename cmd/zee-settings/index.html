@@ -218,6 +218,11 @@ input[type=number] { width: 72px; text-align: right; }
 .app button { border: 0; background: none; color: var(--muted); padding: 0 4px; font-size: 13px; }
 .app button:hover { color: var(--text); }
 .apps input { flex: 1; min-width: 120px; background: none; border: 0; box-shadow: none !important; padding: 2px 4px; }
+/* The add key: shows while a word is typed, so Enter is not the only way in. */
+.apps .addkey { display: none; border: 0; border-radius: 5px; padding: 1px 7px; font-size: 11.5px; font-weight: 500;
+  color: #fff; background: var(--accent); }
+.apps .addkey.on { display: inline-flex; align-items: center; gap: 4px; }
+.apps .addkey kbd { font: inherit; opacity: .75; }
 
 textarea.desc { height: auto; min-height: 0; resize: none; font: inherit; line-height: 1.45; padding: 6px 8px; }
 textarea { width: 100%; height: 210px; resize: vertical; padding: 9px 10px;
@@ -605,10 +610,15 @@ function routing() {
   const rows = shown.map(p => {
     const apps = p.applications || [];
     const setApps = list => { if (!list.length) pending.delete(p.name); return save({profile: {name: p.name, applications: list}}); };
-    const add = el("input", {type: "text", placeholder: apps.length ? "Add…" : "Type an app word, then Enter"});
+    const add = el("input", {type: "text", placeholder: apps.length ? "Add an app…" : "Type an app name, e.g. Slack"});
+    const word = () => add.value.trim().replace(/,$/, "");
+    const commit = () => { const v = word(); if (v) { pending.delete(p.name); setApps([...apps, v]); } };
+    const addKey = el("button", {className: "addkey", title: "Add (Enter)"}, "Add", el("kbd", {textContent: "↵"}));
+    addKey.onmousedown = e => e.preventDefault(); // keep the focus in the field
+    addKey.onclick = commit;
+    add.oninput = () => addKey.classList.toggle("on", !!word());
     add.onkeydown = e => {
-      const v = add.value.trim().replace(/,$/, "");
-      if ((e.key === "Enter" || e.key === ",") && v) { e.preventDefault(); pending.delete(p.name); setApps([...apps, v]); }
+      if ((e.key === "Enter" || e.key === ",") && word()) { e.preventDefault(); commit(); }
       if (e.key === "Backspace" && !add.value && apps.length) setApps(apps.slice(0, -1));
       if (e.key === "Escape" && !apps.length) { pending.delete(p.name); renderMode(); }
     };
@@ -618,7 +628,7 @@ function routing() {
       const first = owner[w.toLowerCase()];
       return el("span", {className: "app" + (first !== p.name ? " dup" : ""),
         title: first !== p.name ? `Also under ${first}, which is tried first: ${first} wins.` : ""}, w, x);
-    }), add);
+    }), add, addKey);
     box.onclick = e => { if (e.target === box) add.focus(); };
     if (pending.has(p.name) && !apps.length) setTimeout(() => add.focus());
     return el("div", {className: "r"}, el("div", {className: "who"}, ...dotted(el("span", {textContent: p.name}), colorOf(p))), box);
