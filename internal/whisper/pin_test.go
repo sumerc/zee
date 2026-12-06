@@ -7,15 +7,14 @@ import (
 	"testing"
 )
 
-// expectedGGML is the ggml commit whisper v1.9.1 was validated against (tag
-// v0.13.0). zee does not pin ggml directly — it inherits the pin transitively
-// from the parakeet.cpp submodule, which owns both the ggml submodule and the
-// in-tree patches applied to it.
+// ggmlPath is the ggml checkout nested in the parakeet.cpp submodule. zee pins
+// it with GGML_BASE in the Makefile, not through parakeet.cpp's own pin, and
+// whisper.cpp and llama.cpp build against that same ggml.
 //
-// That makes the coupling invisible: bumping parakeet.cpp can silently drag
-// ggml forward, and whisper would then either fail to compile or (worse)
-// compile against shifted struct layouts. This test turns that into one
-// explicit failure instead of a wall of C++ errors.
+// A `git submodule update` silently moves the checkout back to parakeet.cpp's
+// pin, and whisper would then either fail to compile or (worse) compile against
+// shifted struct layouts. This test turns that into one explicit failure
+// instead of a wall of C++ errors.
 const ggmlPath = "third_party/parakeet.cpp/third_party/ggml"
 
 // ggmlBase reads GGML_BASE from the Makefile, the single source of truth for

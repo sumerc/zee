@@ -29,8 +29,10 @@ import (
 
 // Version is the pinned model-set version. It drives BOTH the download tag and
 // the dev folder, so they never drift (decision #5: models are pinned to the
-// binary, never "latest"). Bump it when the parakeet.cpp commit changes or the
-// model set changes (published releases are immutable — never add to one).
+// binary, never "latest"). Bump it when the model files or their format change,
+// or the model set changes (published releases are immutable — never add to
+// one). A parakeet.cpp bump alone does not need it if the files still load and
+// transcribe the same.
 // v3 = v2's two models + the re-added parakeet-v3-multi.
 const Version = "v3"
 

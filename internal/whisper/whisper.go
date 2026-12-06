@@ -4,8 +4,8 @@
 // ggml model once and transcribes mono 16 kHz float32 PCM — no network. Unlike
 // parakeet it is multilingual and takes a language per call ("" = auto-detect).
 //
-// It links the SAME ggml archives parakeet builds (one ggml in the process, and
-// it is parakeet's patched one). `make whisper-lib` installs parakeet's ggml to
+// It links the SAME ggml archives parakeet builds (one ggml in the process:
+// upstream GGML_BASE, no patches). `make whisper-lib` installs parakeet's ggml to
 // a prefix and builds libwhisper.a against it; without that, whisper would
 // compile against its own vendored ggml headers while linking parakeet's
 // archives — silent struct-layout corruption rather than a link error.
@@ -157,7 +157,8 @@ static char *zee_wsp_transcribe(struct whisper_context *ctx, const float *pcm,
     // No rolling context: each 30 s window decodes without the previous
     // window's text. no_context=true (the default) only clears context BETWEEN
     // whisper_full calls; inside one call whisper.cpp still feeds every window
-    // the text decoded so far (whisper.cpp:7111). Once a window decodes into a
+    // the text decoded so far (the "init prompt and kv cache" block of the
+    // decode loop in whisper_full_with_state). Once a window decodes into a
     // repeated sentence, that repetition becomes the next window's prompt and
     // the loop replaces the rest of a long dictation. The entropy guard
     // (entropy_thold) misses it because the timestamp tokens around each
@@ -167,7 +168,8 @@ static char *zee_wsp_transcribe(struct whisper_context *ctx, const float *pcm,
     // Vocabulary hints ride in as the initial prompt — the same string the
     // cloud providers send as `prompt`. (zee's provider currently never passes
     // any: the prompt flips the output language, see transcriber/whisper.go.) carry_initial_prompt keeps it pinned to
-    // the front of EVERY window's prompt (whisper.cpp:6946); without it the
+    // the front of EVERY window's prompt (the carry_initial_prompt branch of the
+    // "prepare prompt" block in whisper_full_with_state); without it the
     // hint lands in the rolling context and is diluted away after the first
     // 30 s, which for a two-minute dictation means most of the audio decodes
     // unbiased.
@@ -220,12 +222,12 @@ import (
 const sampleRate = 16000
 
 // audioCtxFor returns whisper's audio_ctx: 0 means "use the full 1500-frame
-// window", which is the only setting that transcribes correctly here.
+// window". See the last paragraph for where sizing stands now.
 //
 // Sizing the window to the clip — min(1500, ceil(sec*50*1.3)) — is a large
 // short-clip win on paper (~85% off encode; upstream issue #1855 proposes the
-// same idea, never maintainer-validated). It is unusable here, and the
-// mechanism is now pinned by TestAudioCtxFaultMatrix:
+// same idea, never maintainer-validated). It was unusable before whisper.cpp
+// e4acdfdf, and the mechanism is pinned by TestAudioCtxFaultMatrix:
 //
 //	SHRINKING audio_ctx on a reused whisper_state garbles; growing is fine.
 //
@@ -263,6 +265,13 @@ const sampleRate = 16000
 // utterance, which is cheap to create. Returning 0 stays a deliberate choice:
 // sizing is a further speedup but does not preserve the transcript
 // word-for-word.
+//
+// Root cause, fixed upstream in whisper.cpp e4acdfdf (#4127, in v1.9.6, the
+// WHISPER_BASE pin): flash attention in the encoder and in cross-attention read
+// the K/V buffers padded to a multiple of 256, so a smaller audio_ctx attended
+// to the tail an earlier, larger encode left there. With it, all 12 fault
+// matrix cases pass, so sizing on a reused state is correct now. Whether to
+// size is a separate decision (it changes transcripts); this still returns 0.
 func audioCtxFor(int) int { return 0 }
 
 // Available reports whether local Whisper transcription is compiled in.
