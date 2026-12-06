@@ -17,8 +17,9 @@ package whisper
 // The ZEE_*_BASE define only keys go's build cache to the pin: the cache does
 // not see changes to the C headers included here ("go help cache"), so after a
 // bump it would reuse objects compiled against the old headers. TestCgoPins
-// keeps it equal to the pin. A patches/whisper.cpp change to whisper.h alone
-// is not covered: build once with -a.
+// keeps it equal to the Makefile's pin. make also keys the cache to every pin
+// and to the patch sets (ZEE_PINS); outside make, a patches/whisper.cpp change
+// to whisper.h alone is not covered: build once with -a.
 #cgo CFLAGS: -DZEE_WHISPER_BASE=96ec4d9823e9d0211944172da35f9f29134af990
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/whisper.cpp/include
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/parakeet.cpp/build-release/ggml-prefix/include

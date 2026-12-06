@@ -24,7 +24,12 @@ GGML_DIR      := third_party/parakeet.cpp/third_party/ggml
 GGML_BASE     := 417a024b4fb6bc3116d41af7c067166a039bdf12
 # In-tree patches to parakeet.cpp, applied as one set like the whisper ones.
 PARAKEET_PATCHES := patches/parakeet.cpp
-WHISPER_DIR   := third_party/whisper.cpp
+# The parakeet.cpp commit zee builds. It must equal the superproject's gitlink
+# for the submodule: parakeet-lib stops on a mismatch, so a submodule bump also
+# moves this line. It is here, not only in the gitlink, so the cgo cache key
+# below and TestCgoPins read every pin from this file.
+PARAKEET_BASE := 01abde80dd018570f7590bf59fcb46a495e8c0c2
+WHISPER_DIR  := third_party/whisper.cpp
 WHISPER_LIB   := $(WHISPER_DIR)/build-release/src/libwhisper.a
 # In-tree patches applied to the pinned whisper.cpp checkout before it builds.
 # whisper-lib treats them as one set: if the set is not fully applied (a
@@ -49,8 +54,17 @@ WHISPER_BASE  := 96ec4d9823e9d0211944172da35f9f29134af990
 LLAMA_DIR     := third_party/llama.cpp
 LLAMA_BASE    := b1b770d90d94cad9e9ea5b993bdbc383a522fb28
 HOST          := $(shell go env GOOS)/$(shell go env GOARCH)
+# go's build cache does not see the engines' C headers ("go help cache"), so
+# after a pin or patch move it would link cgo objects compiled against the old
+# headers. ZEE_PINS puts every pin and a hash of the patch sets into
+# CGO_CFLAGS, which is part of the cache key, so every go command this
+# Makefile runs recompiles the cgo packages when one moves. The ZEE_*_BASE
+# define in each cgo wrapper does the same for a plain go build/test/run
+# (TestCgoPins keeps those equal to the pins here).
 ifeq ($(HOST),darwin/arm64)
-CGO_ENV := MACOSX_DEPLOYMENT_TARGET=$(MACOS_MIN) CGO_CFLAGS=-mmacosx-version-min=$(MACOS_MIN) CGO_LDFLAGS=-mmacosx-version-min=$(MACOS_MIN)
+ZEE_PATCHES := $(shell cat $(WHISPER_PATCHES)/*.patch $(PARAKEET_PATCHES)/*.patch | shasum | cut -c1-12)
+ZEE_PINS    := $(GGML_BASE)-$(WHISPER_BASE)-$(LLAMA_BASE)-$(PARAKEET_BASE)-$(ZEE_PATCHES)
+CGO_ENV := MACOSX_DEPLOYMENT_TARGET=$(MACOS_MIN) CGO_CFLAGS='-mmacosx-version-min=$(MACOS_MIN) -DZEE_PINS=$(ZEE_PINS)' CGO_LDFLAGS=-mmacosx-version-min=$(MACOS_MIN)
 endif
 
 # zee-settings is the settings window the tray's Settings… opens; zee looks
@@ -104,9 +118,14 @@ parakeet-lib:
 	  echo "==> initializing parakeet.cpp submodule (first checkout)"; \
 	  git submodule update --init --recursive $(PARAKEET_DIR); \
 	fi; \
-	want=$$(git rev-parse :$(PARAKEET_DIR) 2>/dev/null); \
-	if [ -n "$$want" ] && [ "$$(git -C $(PARAKEET_DIR) rev-parse HEAD)" != "$$want" ]; then \
-	  echo "ERROR: parakeet.cpp is at $$(git -C $(PARAKEET_DIR) rev-parse HEAD), but zee pins $$want."; \
+	link=$$(git rev-parse :$(PARAKEET_DIR) 2>/dev/null); \
+	if [ -n "$$link" ] && [ "$$link" != "$(PARAKEET_BASE)" ]; then \
+	  echo "ERROR: the parakeet.cpp submodule is pinned at $$link, but PARAKEET_BASE is $(PARAKEET_BASE)."; \
+	  echo "       Move them together: set PARAKEET_BASE in the Makefile to the submodule's commit."; \
+	  exit 1; \
+	fi; \
+	if [ "$$(git -C $(PARAKEET_DIR) rev-parse HEAD)" != "$(PARAKEET_BASE)" ]; then \
+	  echo "ERROR: parakeet.cpp is at $$(git -C $(PARAKEET_DIR) rev-parse HEAD), but zee pins $(PARAKEET_BASE)."; \
 	  echo "       Run: git submodule update --recursive $(PARAKEET_DIR)"; \
 	  exit 1; \
 	fi; \

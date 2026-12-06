@@ -36,29 +36,25 @@ func makeVar(t *testing.T, name string) string {
 func ggmlBase(t *testing.T) string { return makeVar(t, "GGML_BASE") }
 
 // TestCgoPins checks the ZEE_*_BASE define in each cgo wrapper matches the
-// engine pin. The define is there so go's build cache, which does not see the
-// C headers, recompiles the wrapper when the engine moves; a stale define
-// links a wrapper built against the old headers (for llama.cpp that broke
-// context creation).
+// engine pin in the Makefile. The define is there so go's build cache, which
+// does not see the C headers, recompiles the wrapper when the engine moves
+// under a plain go build/test/run (make adds every pin to CGO_CFLAGS itself);
+// a stale define links a wrapper built against the old headers (for llama.cpp
+// that broke context creation). Every pin is read from the Makefile, a file
+// go's test cache tracks, so a cached PASS cannot replay after a pin moves.
 func TestCgoPins(t *testing.T) {
-	parakeet := ""
-	if out, err := exec.Command("git", "-C", "../..", "rev-parse", ":third_party/parakeet.cpp").Output(); err == nil {
-		parakeet = strings.TrimSpace(string(out))
-	}
-	for _, c := range []struct{ file, define, want string }{
-		{"whisper.go", "ZEE_WHISPER_BASE", makeVar(t, "WHISPER_BASE")},
-		{"../llama/llama.go", "ZEE_LLAMA_BASE", makeVar(t, "LLAMA_BASE")},
-		{"../parakeet/parakeet.go", "ZEE_PARAKEET_BASE", parakeet},
+	for _, c := range []struct{ file, define, pin string }{
+		{"whisper.go", "ZEE_WHISPER_BASE", "WHISPER_BASE"},
+		{"../llama/llama.go", "ZEE_LLAMA_BASE", "LLAMA_BASE"},
+		{"../parakeet/parakeet.go", "ZEE_PARAKEET_BASE", "PARAKEET_BASE"},
 	} {
-		if c.want == "" {
-			continue // no git: the parakeet pin is unknown
-		}
+		want := makeVar(t, c.pin)
 		b, err := os.ReadFile(c.file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(b), "-D"+c.define+"="+c.want+"\n") {
-			t.Errorf("%s: set `#cgo CFLAGS: -D%s=%s` (the engine pin)", c.file, c.define, c.want)
+		if !strings.Contains(string(b), "-D"+c.define+"="+want+"\n") {
+			t.Errorf("%s: set `#cgo CFLAGS: -D%s=%s` (%s in the Makefile)", c.file, c.define, want, c.pin)
 		}
 	}
 }

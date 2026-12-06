@@ -42,25 +42,71 @@ func TestTranscribeKnownClips(t *testing.T) {
 		{"../../test/data/en.wav", []string{"quick", "brown", "fox"}},
 	} {
 		t.Run(tc.clip, func(t *testing.T) {
-			raw, err := os.ReadFile(tc.clip)
-			if err != nil {
-				t.Skipf("read: %v", err)
-			}
-			pcm, err := audio.WAVToPCM(raw)
-			if err != nil {
-				t.Skipf("decode: %v", err)
-			}
-			got, err := ctx.Transcribe(audio.PCMToF32(pcm), "en", "")
+			got, err := ctx.Transcribe(loadClip(t, tc.clip), "en", "")
 			if err != nil {
 				t.Fatalf("transcribe: %v", err)
 			}
-			lower := strings.ToLower(got)
-			for _, w := range tc.words {
-				if !strings.Contains(lower, w) {
-					t.Errorf("transcript %q missing %q — whisper is producing garbage; "+
-						"check the whisper_full params (audio_ctx especially)", got, w)
-				}
-			}
+			wantWords(t, got, tc.words)
 		})
+	}
+
+	// A long clip, then a short one, on the same context: the encoder window
+	// shrinks from the 30 s maximum to the floor. Before whisper.cpp e4acdfdf,
+	// flash attention then read K/V padded to a multiple of 256 and attended
+	// to what the long clip left there, and the short clip came back garbled.
+	// Every clip above gets the floor, so only this sequence changes audio_ctx
+	// between calls.
+	t.Run("shrink after a long clip", func(t *testing.T) {
+		en := loadClip(t, "../../test/data/en.wav")
+		short := loadClip(t, "../../test/data/short.wav")
+		long := make([]float32, 25*16000) // en.wav, then silence to 25 s
+		copy(long, en)
+
+		acLong, acShort := whisper.AudioCtxFor(len(long)), whisper.AudioCtxFor(len(short))
+		t.Logf("audio_ctx: long clip %d, then short clip %d", acLong, acShort)
+		if acLong <= acShort {
+			t.Fatalf("audio_ctx %d then %d does not shrink: audioCtxFor no longer sizes the window to the clip", acLong, acShort)
+		}
+
+		got, err := ctx.Transcribe(long, "en", "")
+		if err != nil {
+			t.Fatalf("transcribe long: %v", err)
+		}
+		t.Logf("long clip: %q", got)
+		wantWords(t, got, []string{"fox"})
+
+		got, err = ctx.Transcribe(short, "en", "")
+		if err != nil {
+			t.Fatalf("transcribe short: %v", err)
+		}
+		t.Logf("short clip: %q", got)
+		wantWords(t, got, []string{"testing"})
+	})
+}
+
+// loadClip reads a 16 kHz mono WAV as whisper's float32 PCM. A clip that is
+// missing or not in that format skips the test.
+func loadClip(t *testing.T, path string) []float32 {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Skipf("read: %v", err)
+	}
+	pcm, err := audio.WAVToPCM(raw)
+	if err != nil {
+		t.Skipf("decode: %v", err)
+	}
+	return audio.PCMToF32(pcm)
+}
+
+// wantWords fails t when the transcript lacks one of words.
+func wantWords(t *testing.T, got string, words []string) {
+	t.Helper()
+	lower := strings.ToLower(got)
+	for _, w := range words {
+		if !strings.Contains(lower, w) {
+			t.Errorf("transcript %q missing %q — whisper is producing garbage; "+
+				"check the whisper_full params (audio_ctx especially)", got, w)
+		}
 	}
 }
