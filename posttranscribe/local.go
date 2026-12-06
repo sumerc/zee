@@ -15,6 +15,11 @@ import (
 // A reply cut off at either limit is an error: the raw transcript is pasted.
 const maxLocalTokens = 1024
 
+// tryTokens bounds the local reply to the settings window's Test (Try). Its
+// sample rewrites to one short sentence, so this is room enough, and a
+// recording that ends during the Test waits only that long for the model.
+const tryTokens = 128
+
 // The local model is loaded on first use and kept resident: loading it maps
 // the whole GGUF and uploads it to the GPU, which costs more than a rewrite.
 var (
@@ -107,13 +112,13 @@ func unloadLocal() {
 }
 
 // completeLocal runs one rewrite on the local model. It has no timeout: a
-// llama generation cannot be cut short, and maxLocalTokens bounds it instead.
-func completeLocal(m localmodel.Model, system, text string) (string, error) {
+// llama generation cannot be cut short, and maxTokens bounds it instead.
+func completeLocal(m localmodel.Model, system, text string, maxTokens int) (string, error) {
 	l, err := loadLocal(m)
 	if err != nil {
 		return "", err
 	}
-	out, err := l.Generate(gemma4Prompt(system, userMessage(text)), maxLocalTokens)
+	out, err := l.Generate(gemma4Prompt(system, userMessage(text)), maxTokens)
 	if err != nil {
 		return "", err
 	}

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"zee/config"
 	"zee/hotkey"
@@ -67,6 +68,24 @@ type TestResult struct {
 // model or command visibly changes it.
 const testSample = "um so this is uh a quick test of the the post processing command"
 
+// maxTestText bounds a Test's output and error in its Reply. The window reads
+// a reply line of at most 4 MiB (cmd/zee-settings) and takes a longer one for
+// zee having quit; a command such as `seq 1000000` writes more than that.
+const maxTestText = 64 << 10
+
+// clipTest cuts s to maxTestText bytes, at a character boundary, and marks
+// the cut with "…".
+func clipTest(s string) string {
+	if len(s) <= maxTestText {
+		return s
+	}
+	n := maxTestText
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "…"
+}
+
 // RunTest runs t on pt, zee's post-processing settings, as a recording
 // would: with the active profile, or clean (else the first profile) when
 // post-processing is off or Auto. A local model pt has loaded is used as it
@@ -105,11 +124,11 @@ func RunTest(pt config.PostTranscribe, hints string, t Test) TestResult {
 		}
 	}
 	start := time.Now()
-	out, err := posttranscribe.Rewrite(pt, hints, "en", testSample)
+	out, err := posttranscribe.Try(pt, hints, "en", testSample)
 	r.Ms = time.Since(start).Milliseconds()
-	r.Output = out
+	r.Output = clipTest(out)
 	if err != nil {
-		r.Error = err.Error()
+		r.Error = clipTest(err.Error())
 	}
 	return r
 }

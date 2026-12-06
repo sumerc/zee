@@ -143,3 +143,33 @@ func TestRecolor(t *testing.T) {
 		t.Error("Recolor again: a change")
 	}
 }
+
+// TestRunTestOutputBounded: a command that writes more than the window reads
+// in one reply line comes back cut to maxTestText, at a character boundary,
+// so the reply still fits the window's 4 MiB line.
+func TestRunTestOutputBounded(t *testing.T) {
+	line := "seq 1000000" // about 6.9 MB on stdout
+	r := RunTest(config.PostTranscribe{}, "", Test{Active: "clean", Line: &line})
+	if r.Error != "" {
+		t.Fatalf("test: %s", r.Error)
+	}
+	if !strings.HasSuffix(r.Output, "…") || len(r.Output) > maxTestText+len("…") {
+		t.Errorf("output is %d bytes, want at most %d and a trailing …", len(r.Output), maxTestText+len("…"))
+	}
+	b, err := json.Marshal(Reply{ID: 1, Test: &r})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) >= 4<<20 {
+		t.Errorf("reply line is %d bytes, over the window's 4 MiB", len(b))
+	}
+
+	// "é" is two bytes: one starting at the last byte kept is dropped whole.
+	s := strings.Repeat("a", maxTestText-1) + "é"
+	if got := clipTest(s); got != strings.Repeat("a", maxTestText-1)+"…" {
+		t.Errorf("clipTest split a character: ends %q", got[len(got)-8:])
+	}
+	if got := clipTest("short"); got != "short" {
+		t.Errorf("clipTest(short) = %q", got)
+	}
+}

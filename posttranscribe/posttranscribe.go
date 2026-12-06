@@ -412,6 +412,19 @@ type response struct {
 // lang is the transcript's language code ("" when unknown). On error the
 // caller keeps the raw transcript.
 func Rewrite(c config.PostTranscribe, hints, lang, text string) (string, error) {
+	return rewrite(c, hints, lang, text, maxLocalTokens)
+}
+
+// Try is Rewrite for the settings window's Test, which rewrites one short
+// sample. A local reply is capped at tryTokens: the local model is the one
+// dictation uses, and a recording that ends during a Test waits for its
+// generation before its own rewrite starts.
+func Try(c config.PostTranscribe, hints, lang, text string) (string, error) {
+	return rewrite(c, hints, lang, text, tryTokens)
+}
+
+// rewrite is Rewrite with localTokens as the local model's reply budget.
+func rewrite(c config.PostTranscribe, hints, lang, text string, localTokens int) (string, error) {
 	p, err := profile(c)
 	if err != nil {
 		return "", err
@@ -431,7 +444,7 @@ func Rewrite(c config.PostTranscribe, hints, lang, text string) (string, error) 
 		return "", err
 	}
 	if isLocal {
-		return completeLocal(m, system, text)
+		return completeLocal(m, system, text, localTokens)
 	}
 	provider := Provider(c)
 	if provider == ProviderCommand {

@@ -880,9 +880,12 @@ const settingsLineMax = 1 << 20
 // reply is written here, so a window that stops reading never holds up a
 // recording. A test runs on its own goroutine, neither on the record loop
 // nor in this loop: a command can take seconds, and the window's changes
-// are answered meanwhile. Lines that are not requests are other output, and
-// skipped. It returns why it stopped reading r: nil at EOF, else the read
-// error (a line over settingsLineMax).
+// are answered meanwhile. A test does not hold the recorder, but a test on
+// the local provider shares the llama model with dictation: a recording that
+// ends during it waits for the test's generation before its own rewrite
+// (posttranscribe.Try keeps that generation short). Lines that are not
+// requests are other output, and skipped. It returns why it stopped reading
+// r: nil at EOF, else the read error (a line over settingsLineMax).
 func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(settings.Change) (config.Settings, error), test func(settings.Test) settings.TestResult) error {
 	var encMu sync.Mutex // a test answers from its own goroutine
 	enc := json.NewEncoder(w)
