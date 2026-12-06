@@ -17,20 +17,50 @@ import (
 // instead of a wall of C++ errors.
 const ggmlPath = "third_party/parakeet.cpp/third_party/ggml"
 
-// ggmlBase reads GGML_BASE from the Makefile, the single source of truth for
-// which ggml both engines build against.
-func ggmlBase(t *testing.T) string {
+// makeVar reads a pin such as GGML_BASE from the Makefile, the single source
+// of truth for which engine commits zee builds.
+func makeVar(t *testing.T, name string) string {
 	b, err := os.ReadFile("../../Makefile")
 	if err != nil {
 		t.Fatalf("read Makefile: %v", err)
 	}
 	for _, line := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(line, "GGML_BASE"); ok {
+		if v, ok := strings.CutPrefix(line, name+" "); ok {
 			return strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(v), ":="))
 		}
 	}
-	t.Fatal("GGML_BASE not found in Makefile")
+	t.Fatalf("%s not found in Makefile", name)
 	return ""
+}
+
+func ggmlBase(t *testing.T) string { return makeVar(t, "GGML_BASE") }
+
+// TestCgoPins checks the ZEE_*_BASE define in each cgo wrapper matches the
+// engine pin. The define is there so go's build cache, which does not see the
+// C headers, recompiles the wrapper when the engine moves; a stale define
+// links a wrapper built against the old headers (for llama.cpp that broke
+// context creation).
+func TestCgoPins(t *testing.T) {
+	parakeet := ""
+	if out, err := exec.Command("git", "-C", "../..", "rev-parse", ":third_party/parakeet.cpp").Output(); err == nil {
+		parakeet = strings.TrimSpace(string(out))
+	}
+	for _, c := range []struct{ file, define, want string }{
+		{"whisper.go", "ZEE_WHISPER_BASE", makeVar(t, "WHISPER_BASE")},
+		{"../llama/llama.go", "ZEE_LLAMA_BASE", makeVar(t, "LLAMA_BASE")},
+		{"../parakeet/parakeet.go", "ZEE_PARAKEET_BASE", parakeet},
+	} {
+		if c.want == "" {
+			continue // no git: the parakeet pin is unknown
+		}
+		b, err := os.ReadFile(c.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "-D"+c.define+"="+c.want+"\n") {
+			t.Errorf("%s: set `#cgo CFLAGS: -D%s=%s` (the engine pin)", c.file, c.define, c.want)
+		}
+	}
 }
 
 // TestGGMLPinUnchanged checks the nested ggml checkout is at zee's pin.

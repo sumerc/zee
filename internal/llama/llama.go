@@ -10,6 +10,11 @@
 package llama
 
 /*
+// The ZEE_*_BASE define only keys go's build cache to the pin: the cache does
+// not see changes to the C headers included here ("go help cache"), so after a
+// bump it would reuse objects compiled against the old headers. TestCgoPins
+// keeps it equal to the pin.
+#cgo CFLAGS: -DZEE_LLAMA_BASE=b1b770d90d94cad9e9ea5b993bdbc383a522fb28
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/llama.cpp/include
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/parakeet.cpp/build-release/ggml-prefix/include
 #cgo LDFLAGS: ${SRCDIR}/../../third_party/llama.cpp/build-release/src/libllama.a
