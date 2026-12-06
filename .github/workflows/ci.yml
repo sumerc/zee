@@ -50,6 +50,16 @@ jobs:
       - name: Download local models
         run: make download-models
 
+      # download-models only warns when a fetch fails, so a missing model would
+      # be cached and its tests would skip silently until localmodel.go changes.
+      # Fail instead: actions/cache saves only after a job that succeeds.
+      - name: Check the prefetch models are present
+        run: |
+          v=$(sed -n 's/^const Version = "\(.*\)"/\1/p' localmodel/localmodel.go)
+          awk '!/^#/ && $3=="true" {print $1}' localmodel/manifest.txt | while read -r f; do
+            test -s "models/local/$v/$f" || { echo "missing model: $f"; exit 1; }
+          done
+
       - name: Integration tests
         env:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
