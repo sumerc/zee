@@ -738,6 +738,10 @@ func main() {
 			TitleBar:                application.MacTitleBarHiddenInsetUnified,
 		},
 	})
+	// An accessory app is not brought to the front at launch (Wails activates
+	// only a regular one), and zee starts this one with exec, not through
+	// LaunchServices: focus it once it runs, or it opens behind the app in use.
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { win.Focus() })
 	// Closing the window while a model downloads only hides it: the download
 	// goes on. When it ends, the window comes back to show how it went.
 	var waiting atomic.Bool

@@ -1049,15 +1049,12 @@ func runSession(getCapture func() audio.CaptureDevice, sess recSession) {
 	isRecording.Store(true) // already set when the session came from tryStartSession
 	tray.SetRecording(true)
 	// The active post-transcribe profile, top-right; nothing for None.
-	sess.Post = recordingPost()
+	var auto bool
+	sess.Post, auto = recordingPost()
 	overlay.SetTag(sess.Post.Active, tagColor(sess.Post.Active))
 	// With Auto, "auto" sits opposite the profile it picked (or alone, when no
 	// profile matched the app).
-	mode := ""
-	if pt, _ := posttranscribe.Resolve(config.Get().PostTranscribe); pt.Active == posttranscribe.Auto {
-		mode = "auto"
-	}
-	overlay.SetMode(mode)
+	overlay.SetMode(map[bool]string{true: "auto"}[auto])
 	overlay.Show() // every path — hotkey, toggle, tray — funnels through here
 
 	done, err := handleRecording(capture, sess)
@@ -1511,15 +1508,15 @@ var frontmost = focus.Frontmost
 // runs. With Auto it is the profile for the focused app, read now, at the
 // press: switching apps while speaking changes nothing. An unknown profile
 // name acts as None; config.json keeps the name.
-func recordingPost() config.PostTranscribe {
-	pt, _ := posttranscribe.Resolve(config.Get().PostTranscribe)
+func recordingPost() (pt config.PostTranscribe, auto bool) {
+	pt, _ = posttranscribe.Resolve(config.Get().PostTranscribe)
 	if pt.Active != posttranscribe.Auto {
-		return pt
+		return pt, false
 	}
 	app := frontmost()
 	pt = posttranscribe.ForApp(pt, app.Name, app.BundleID)
 	log.Info(fmt.Sprintf("post_transcribe: auto app=%q profile=%s", app.String(), cmp.Or(pt.Active, "none")))
-	return pt
+	return pt, true
 }
 
 // heldBack reports whether a recording's text is pasted once at the end

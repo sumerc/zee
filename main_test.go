@@ -493,13 +493,13 @@ func TestRecordingPostAuto(t *testing.T) {
 		{focus.App{Name: "Ghostty", BundleID: "com.mitchellh.ghostty"}, ""},
 	} {
 		frontmost = func() focus.App { return tc.app }
-		if got := recordingPost().Active; got != tc.want {
-			t.Errorf("Auto in %s = %q, want %q", tc.app.Name, got, tc.want)
+		if got, auto := recordingPost(); got.Active != tc.want || !auto {
+			t.Errorf("Auto in %s = %q, auto %v; want %q, auto", tc.app.Name, got.Active, auto, tc.want)
 		}
 	}
 	config.Update(func(s *config.Settings) { s.PostTranscribe.Active = "clean" })
-	if got := recordingPost().Active; got != "clean" {
-		t.Errorf("clean picked by hand = %q in Ghostty, want clean", got)
+	if got, auto := recordingPost(); got.Active != "clean" || auto {
+		t.Errorf("clean picked by hand = %q, auto %v in Ghostty; want clean, not auto", got.Active, auto)
 	}
 }
 

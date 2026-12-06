@@ -412,68 +412,77 @@ void zeeOverlayHide(void) {
 }
 
 void zeeOverlaySetState(const char *label, double r, double g, double b, int showMeter) {
-	NSString *text = [NSString stringWithUTF8String:label];
-	onMain(^{
-		buildPanel();
-		CGColorRef c = CGColorRetain([NSColor colorWithSRGBRed:r green:g blue:b alpha:1.0].CGColor);
-		CGColorRelease(gAccent);
-		gAccent = c;
-		gMeterShown = showMeter != 0;
-
-		[CATransaction begin];
-		[CATransaction setAnimationDuration:0.25];
-		applyAccent();
-		layoutBars(); // repaint with the new ramp; no more levels may arrive
-		gMeter.opacity = gMeterShown ? 1 : 0;
-		if (gVisible) {
-			// Drop the panel's lower half along with the bars, so hiding them
-			// leaves a shorter pill rather than an empty gap.
-			CGPathRef p = expandedPath();
-			gShape.path = p;
-			CGPathRelease(p);
-		}
-		[CATransaction commit];
-
-		[CATransaction begin];
-		[CATransaction setDisableActions:YES];
-		layoutStatus(text);
-		[CATransaction commit];
-	});
+	// A cgo thread has no autorelease pool to drain: this one frees the string.
+	@autoreleasepool {
+		NSString *text = [NSString stringWithUTF8String:label];
+		onMain(^{
+			buildPanel();
+			CGColorRef c = CGColorRetain([NSColor colorWithSRGBRed:r green:g blue:b alpha:1.0].CGColor);
+			CGColorRelease(gAccent);
+			gAccent = c;
+			gMeterShown = showMeter != 0;
+	
+			[CATransaction begin];
+			[CATransaction setAnimationDuration:0.25];
+			applyAccent();
+			layoutBars(); // repaint with the new ramp; no more levels may arrive
+			gMeter.opacity = gMeterShown ? 1 : 0;
+			if (gVisible) {
+				// Drop the panel's lower half along with the bars, so hiding them
+				// leaves a shorter pill rather than an empty gap.
+				CGPathRef p = expandedPath();
+				gShape.path = p;
+				CGPathRelease(p);
+			}
+			[CATransaction commit];
+	
+			[CATransaction begin];
+			[CATransaction setDisableActions:YES];
+			layoutStatus(text);
+			[CATransaction commit];
+		});
+	}
 }
 
 void zeeOverlaySetTag(const char *text, double r, double g, double b) {
-	NSString *str = [NSString stringWithUTF8String:text];
-	onMain(^{
-		buildPanel();
-		[CATransaction begin];
-		[CATransaction setDisableActions:YES];
-		gTagText.string = str;
-		// Neon sign: the text is the colour washed toward white (a tube's hot
-		// core) with a glow of the pure colour; the pill is an opaque, dark fill
-		// of the colour with a sharp outline, and does not glow itself.
-		CGColorRef pure = [NSColor colorWithSRGBRed:r green:g blue:b alpha:1.0].CGColor;
-		gTagText.foregroundColor = [NSColor colorWithSRGBRed:r + (1 - r) * TAG_CORE
-		                                               green:g + (1 - g) * TAG_CORE
-		                                                blue:b + (1 - b) * TAG_CORE
-		                                               alpha:1.0].CGColor;
-		gTagText.shadowColor = pure;
-		gTag.borderColor = pure;
-		gTag.backgroundColor = [NSColor colorWithSRGBRed:r * TAG_FILL green:g * TAG_FILL blue:b * TAG_FILL alpha:1.0].CGColor;
-		layoutTag();
-		[CATransaction commit];
-	});
+	// A cgo thread has no autorelease pool to drain: this one frees the string.
+	@autoreleasepool {
+		NSString *str = [NSString stringWithUTF8String:text];
+		onMain(^{
+			buildPanel();
+			[CATransaction begin];
+			[CATransaction setDisableActions:YES];
+			gTagText.string = str;
+			// Neon sign: the text is the colour washed toward white (a tube's hot
+			// core) with a glow of the pure colour; the pill is an opaque, dark fill
+			// of the colour with a sharp outline, and does not glow itself.
+			CGColorRef pure = [NSColor colorWithSRGBRed:r green:g blue:b alpha:1.0].CGColor;
+			gTagText.foregroundColor = [NSColor colorWithSRGBRed:r + (1 - r) * TAG_CORE
+			                                               green:g + (1 - g) * TAG_CORE
+			                                                blue:b + (1 - b) * TAG_CORE
+			                                               alpha:1.0].CGColor;
+			gTagText.shadowColor = pure;
+			gTag.borderColor = pure;
+			gTag.backgroundColor = [NSColor colorWithSRGBRed:r * TAG_FILL green:g * TAG_FILL blue:b * TAG_FILL alpha:1.0].CGColor;
+			layoutTag();
+			[CATransaction commit];
+		});
+	}
 }
 
 void zeeOverlaySetMode(const char *text) {
-	NSString *str = [NSString stringWithUTF8String:text];
-	onMain(^{
-		buildPanel();
-		[CATransaction begin];
-		[CATransaction setDisableActions:YES];
-		gModeText.string = str;
-		layoutMode();
-		[CATransaction commit];
-	});
+	// A cgo thread has no autorelease pool to drain: this one frees the string.
+	@autoreleasepool {
+		NSString *str = [NSString stringWithUTF8String:text];
+		onMain(^{
+			buildPanel();
+			[CATransaction begin];
+			[CATransaction setDisableActions:YES];
+			gModeText.string = str;
+			layoutMode();
+			[CATransaction commit];
+		});
+	}
 }
 
 void zeeOverlayPushLevel(float v) {
