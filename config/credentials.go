@@ -28,8 +28,8 @@ var credErr error
 
 func credentialsPath() string { return filepath.Join(Dir(), credentialsFile) }
 
-// CredentialsPath is the on-disk credentials.json path (for the tray
-// "Edit Credentials…" item to open in an editor).
+// CredentialsPath is the on-disk credentials.json path, for messages that
+// name the file.
 func CredentialsPath() string { return credentialsPath() }
 
 // readCredentials returns the stored provider→key map (empty on missing/corrupt
@@ -61,19 +61,6 @@ func CredentialsError() error {
 	defer credMu.Unlock()
 	readCredentials()
 	return credErr
-}
-
-// EnsureCredentials creates an empty credentials.json (0600) when none exists,
-// so "Edit Credentials…" always has a file to open. An existing file is left
-// untouched — including a malformed one, which is precisely what the user
-// opened the editor to fix.
-func EnsureCredentials() error {
-	credMu.Lock()
-	defer credMu.Unlock()
-	if _, err := os.Stat(credentialsPath()); err == nil {
-		return nil
-	}
-	return writeCredentials(map[string]string{})
 }
 
 // APIKey returns the stored API key for a provider (e.g. "groq"), or "" if none.

@@ -34,7 +34,7 @@ func main() {
 }
 
 // download fetches the mandatory (PreFetch) models into the versioned dev folder.
-// Opt-in models are skipped — fetch those from the tray at runtime. Best-effort:
+// Opt-in models are skipped — fetch those from Settings… at runtime. Best-effort:
 // a failure warns but never fails the build (a dev may copy the ggufs in
 // manually, or the release isn't up yet).
 func download() {

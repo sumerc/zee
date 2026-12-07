@@ -7,20 +7,23 @@ on:
     branches: [main]
 
 jobs:
+  # macOS only: zee is released for macOS alone, and its darwin code (overlay,
+  # tray, paste, the settings window) never compiles on Linux.
   test:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
 
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.25'
+          go-version: '1.26'
 
+      # go test compiles every package, main and cmd/zee-settings included, so
+      # no separate build step (make build would also fetch the models).
       - name: Run tests
         run: make test
-
-      - name: Build
-        run: go build -o zee
 
   integration:
     runs-on: macos-latest
@@ -32,19 +35,30 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.25'
+          go-version: '1.26'
 
-      # Cache the on-device Parakeet ggufs (~940MB) so the local-model tests
-      # run without re-downloading every time. Bump the key when the models
-      # release changes (localmodel.Version).
+      # Cache the prefetch models so the local-model tests run without
+      # downloading them every time. make download-models writes them to
+      # models/local/<localmodel.Version>; the key follows the registry, so a
+      # new version or file invalidates it.
       - name: Cache local models
         uses: actions/cache@v4
         with:
-          path: models/parakeet/v1
-          key: parakeet-models-v1
+          path: models/local
+          key: local-models-${{ hashFiles('localmodel/localmodel.go') }}
 
       - name: Download local models
         run: make download-models
+
+      # download-models only warns when a fetch fails, so a missing model would
+      # be cached and its tests would skip silently until localmodel.go changes.
+      # Fail instead: actions/cache saves only after a job that succeeds.
+      - name: Check the prefetch models are present
+        run: |
+          v=$(sed -n 's/^const Version = "\(.*\)"/\1/p' localmodel/localmodel.go)
+          awk '!/^#/ && $3=="true" {print $1}' localmodel/manifest.txt | while read -r f; do
+            test -s "models/local/$v/$f" || { echo "missing model: $f"; exit 1; }
+          done
 
       - name: Integration tests
         env:

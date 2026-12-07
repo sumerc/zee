@@ -1,7 +1,7 @@
 // Package localmodel is the single source of truth for the offline Parakeet
 // GGUF models: their filenames, download URLs, checksums, sizes, and decoder
 // head. It resolves where models live on disk and downloads missing ones
-// atomically (tmp → verify sha256 → rename).
+// atomically (tmp → verify sha256 → rename), one download per model at a time.
 //
 // Decoder values match internal/parakeet.Decoder* (0=default, 1=ctc, 2=tdt).
 // Keeping them here as plain ints keeps this package free of the cgo engine so
@@ -9,6 +9,7 @@
 package localmodel
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"zee/config"
@@ -26,8 +29,10 @@ import (
 
 // Version is the pinned model-set version. It drives BOTH the download tag and
 // the dev folder, so they never drift (decision #5: models are pinned to the
-// binary, never "latest"). Bump it when the parakeet.cpp commit changes or the
-// model set changes (published releases are immutable — never add to one).
+// binary, never "latest"). Bump it when the model files or their format change,
+// or the model set changes (published releases are immutable — never add to
+// one). A parakeet.cpp bump alone does not need it if the files still load and
+// transcribe the same.
 // v3 = v2's two models + the re-added parakeet-v3-multi.
 const Version = "v3"
 
@@ -40,6 +45,9 @@ const baseURL = "https://github.com/sumerc/zee/releases/download/models-" + Vers
 const (
 	EngineParakeet = "parakeet"
 	EngineWhisper  = "whisper"
+	// EngineLlama models are not speech models: they run the post-transcribe
+	// rewrite (posttranscribe, internal/llama) and stay out of the STT menus.
+	EngineLlama = "llama"
 )
 
 // Model IDs (stable; persisted in config.json and shown in the tray).
@@ -47,6 +55,7 @@ const (
 	ID110mEN    = "parakeet-110m-en"  // default, English-only, loaded at startup
 	IDWhisperQ5 = "whisper-turbo-q5"  // multilingual, pre-fetched
 	IDV3Multi   = "parakeet-v3-multi" // multilingual fast path, opt-in download
+	IDGemma4E2B = "gemma-4-e2b"       // local post-transcribe LLM, opt-in download
 )
 
 // retiredIDs maps model IDs that no longer exist to their successor, so a
@@ -65,17 +74,21 @@ var retiredIDs = map[string]string{
 type Model struct {
 	ID           string
 	Label        string
-	Engine       string // EngineParakeet | EngineWhisper
+	Engine       string // EngineParakeet | EngineWhisper | EngineLlama
 	Filename     string
 	SHA256       string
 	SizeBytes    int64
 	Decoder      int  // parakeet head: 0=default, 1=ctc, 2=tdt (ignored by whisper)
 	Multilingual bool // true => non-English supported; false => English-only
-	PreFetch     bool // install.sh pre-fetches it (currently every model)
+	PreFetch     bool // install.sh pre-fetches it
+	// Source is the full download URL of a model that is not in the models
+	// release: GitHub caps a release file at 2 GiB. It must name an immutable
+	// revision (a commit, not a branch), so SHA256 always matches.
+	Source string
 }
 
-// URL is where the gguf is hosted under the pinned models tag.
-func (m Model) URL() string { return baseURL + m.Filename }
+// URL is where the gguf is hosted: Source, else the pinned models tag.
+func (m Model) URL() string { return cmp.Or(m.Source, baseURL+m.Filename) }
 
 // HumanSize renders the on-disk size as "1.4 GB" or "267 MB".
 func (m Model) HumanSize() string {
@@ -126,6 +139,18 @@ var models = []Model{
 		SizeBytes:    574041195,
 		Multilingual: true,
 		PreFetch:     true,
+	},
+	{
+		ID:           IDGemma4E2B,
+		Label:        "Gemma 4 E2B",
+		Engine:       EngineLlama,
+		Filename:     "gemma-4-E2B-it-Q3_K_M.gguf",
+		SHA256:       "086e2f5ba85057f8f19712e3160a644728f74f323c9feeac4cd73fab11b43085",
+		SizeBytes:    2536786016,
+		Multilingual: true,
+		// unsloth's quantization, Apache-2.0, at a fixed commit; too large
+		// for a GitHub release file.
+		Source: "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/0314792d7f1f7e229411f620751375812bb9faf2/gemma-4-E2B-it-Q3_K_M.gguf",
 	},
 }
 
@@ -200,14 +225,194 @@ func Present(m Model) bool {
 
 // stallTimeout aborts a download when no bytes arrive for this long. A wedged
 // connection (lid closed mid-transfer, dropped Wi-Fi) must not block io.Copy
-// forever and leave the tray menu stuck at "downloading N%" until restart.
+// forever and leave the download stuck until restart.
 const stallTimeout = 60 * time.Second
 
-// Download fetches a model to Dir() atomically: stream to a temp file, verify
-// the sha256, then rename into place. progress (may be nil) is called with the
-// fraction downloaded in [0,1]. A no-op if the model is already present. The
-// transfer is cancelled if it stalls for stallTimeout.
+// resumeOverlap is how much of a stopped download is fetched again when it
+// resumes: the end of the file may hold a write that did not finish.
+const resumeOverlap = 1 << 20
+
+// partPath is where a model downloads to until its sha256 is checked. The
+// name is fixed, so a download that stopped (cancelled, app quit, network
+// lost) resumes from it.
+func partPath(m Model) string { return filepath.Join(Dir(), "."+m.Filename+".part") }
+
+// removeOrphanParts removes the .part files in dir that no download can
+// resume: of a model no longer in the registry (renamed or dropped after a
+// re-quantize), or a temp file of the earlier scheme, which had a random
+// name. They only hold space. The parts of the registry's models, and of m,
+// the model downloading, stay to resume from; so does one another process
+// holds locked, as it still writes it (a zee build with another registry).
+func removeOrphanParts(dir string, m Model) {
+	keep := map[string]bool{filepath.Base(partPath(m)): true}
+	for _, r := range models {
+		keep[filepath.Base(partPath(r))] = true
+	}
+	parts, _ := filepath.Glob(filepath.Join(dir, ".*.part"))
+	for _, p := range parts {
+		if keep[filepath.Base(p)] {
+			continue
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		// Removed while locked: a downloader that opens it meanwhile fails its
+		// same-file check once it gets the lock, instead of writing to an
+		// unlinked file.
+		if lockFile(f) == nil {
+			os.Remove(p)
+		}
+		f.Close()
+	}
+}
+
+// Partial is how many bytes of m a stopped download left on disk; 0 when
+// none.
+func Partial(m Model) int64 {
+	if fi, err := os.Stat(partPath(m)); err == nil && fi.Size() < m.SizeBytes {
+		return fi.Size()
+	}
+	return 0
+}
+
+// Status is one download as the settings window and zee setup see it.
+type Status struct {
+	Done  int64 // bytes of the model it has: what a stopped download left, then what came since
+	Total int64
+	Err   error // why it failed; nil while it runs
+}
+
+// job is the one download of a model in this process. Its goroutine holds
+// the .part file open and locked from before its first write until after the
+// rename, and the job keeps the end result. Callers only read its Status and
+// ask it to stop.
+type job struct {
+	m      Model
+	cancel context.CancelFunc
+	done   chan struct{} // closed once the goroutine let go of the file
+	got    atomic.Int64  // as Status.Done
+
+	// Guarded by jobsMu.
+	stopped bool
+	err     error
+}
+
+var (
+	jobsMu sync.Mutex
+	// jobs are the downloads that run, stop or failed, by model ID. One that
+	// finished, or stopped and let go of its file, is not in it.
+	jobs = map[string]*job{}
+	// afterRename, when set (tests), runs once the model is in place and
+	// before its file is let go.
+	afterRename func()
+	// afterOpen, when set (tests), runs once the .part file is open and
+	// before it is locked.
+	afterOpen func()
+)
+
+// Start downloads m in the background, resuming what a stopped download
+// left. With m downloading already, it does nothing. A download that was
+// stopped and has not let go of its file yet is waited for, so a Resume right
+// after a Cancel goes on from that file.
+func Start(m Model) { start(m) }
+
+func start(m Model) *job {
+	jobsMu.Lock()
+	defer jobsMu.Unlock()
+	prev := jobs[m.ID]
+	if prev != nil && !prev.stopped && prev.err == nil {
+		return prev
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	j := &job{m: m, cancel: cancel, done: make(chan struct{})}
+	j.got.Store(Partial(m))
+	jobs[m.ID] = j
+	go func() {
+		defer close(j.done)
+		if prev != nil {
+			<-prev.done
+		}
+		err := download(ctx, m, &j.got)
+		jobsMu.Lock()
+		defer jobsMu.Unlock()
+		j.err = err
+		if jobs[m.ID] == j && (err == nil || j.stopped) {
+			delete(jobs, m.ID)
+		}
+	}()
+	return j
+}
+
+// Stop stops m's download (by ID); its .part file stays, to resume from. A
+// failed download is forgotten.
+func Stop(id string) {
+	jobsMu.Lock()
+	defer jobsMu.Unlock()
+	j := jobs[id]
+	if j == nil {
+		return
+	}
+	j.stopped = true
+	j.cancel()
+	if j.err != nil {
+		delete(jobs, id)
+	}
+}
+
+// Downloads are the downloads that run or failed, by model ID.
+func Downloads() map[string]Status {
+	jobsMu.Lock()
+	defer jobsMu.Unlock()
+	out := map[string]Status{}
+	for id, j := range jobs {
+		if !j.stopped {
+			out[id] = Status{Done: j.got.Load(), Total: j.m.SizeBytes, Err: j.err}
+		}
+	}
+	return out
+}
+
+// Download fetches a model to Dir() and returns when it is in place, or
+// failed: it starts m's download (see Start), or waits for the one that runs.
+// progress (may be nil) is called with the fraction downloaded in [0,1]. A
+// no-op if the model is already present.
 func Download(m Model, progress func(fraction float64)) error {
+	if Present(m) {
+		return nil
+	}
+	j := start(m)
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-j.done:
+			jobsMu.Lock()
+			err := j.err
+			jobsMu.Unlock()
+			if err == nil && progress != nil {
+				progress(1)
+			}
+			return err
+		case <-tick.C:
+			if progress != nil && m.SizeBytes > 0 {
+				progress(min(1, float64(j.got.Load())/float64(m.SizeBytes)))
+			}
+		}
+	}
+}
+
+// download streams m to its .part file, checks the sha256 of the whole file,
+// then renames it into place. A .part file that a stopped download left is
+// resumed with an HTTP Range request, from a little before its end; it is cut
+// to there only once the server answers, so a resume that fails (offline,
+// HTTP 5xx) keeps every byte. got follows the bytes the model has. The
+// transfer is cancelled if it stalls for stallTimeout; on ctx's cancel it
+// returns ctx's error, and the .part file stays.
+func download(parent context.Context, m Model, got *atomic.Int64) error {
+	if err := parent.Err(); err != nil {
+		return err // stopped while it waited for the download before it
+	}
 	if Present(m) {
 		return nil
 	}
@@ -215,20 +420,64 @@ func Download(m Model, progress func(fraction float64)) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create models dir: %w", err)
 	}
-	if err := checkDiskSpace(dir, m.SizeBytes); err != nil {
-		return err
+	removeOrphanParts(dir, m) // before the disk check: they hold space
+	part, err := os.OpenFile(partPath(m), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return fmt.Errorf("create temp: %w", err)
+	}
+	defer part.Close()
+	if afterOpen != nil {
+		afterOpen()
+	}
+	// Two writers on one .part file would corrupt it (zee setup and the
+	// settings window can both download).
+	if err := lockFile(part); err != nil {
+		return fmt.Errorf("download %s: it is downloading in another window", m.Filename)
+	}
+	fi, err := part.Stat()
+	if err != nil {
+		return fmt.Errorf("download %s: %w", m.Filename, err)
+	}
+	// Another downloader may have finished since the open: it renamed the
+	// file this one opened into place, or this open made a new, empty one.
+	if cur, err := os.Stat(partPath(m)); err != nil || !os.SameFile(fi, cur) {
+		if Present(m) {
+			return nil
+		}
+		return fmt.Errorf("download %s: another download moved its file; try again", m.Filename)
+	}
+	if Present(m) {
+		os.Remove(partPath(m))
+		return nil
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	// Resume from resumeOverlap before the end of what is on disk; a file
+	// not shorter than the model cannot be a part of it.
+	off := fi.Size() - resumeOverlap
+	if off < 0 || fi.Size() >= m.SizeBytes {
+		off = 0
+	}
+	if err := checkDiskSpace(dir, m.SizeBytes-off); err != nil {
+		return err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, io.NewSectionReader(part, 0, off)); err != nil {
+		return fmt.Errorf("download %s: read part: %w", m.Filename, err)
+	}
+
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	// Watchdog: every Read resets the timer (via progressReader.onRead); if it
-	// fires, no data has arrived for stallTimeout and we cancel the request.
+	// Watchdog: every Read resets the timer; if it fires, no data has
+	// arrived for stallTimeout and the request is cancelled.
 	stall := time.AfterFunc(stallTimeout, cancel)
 	defer stall.Stop()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.URL(), nil)
 	if err != nil {
 		return fmt.Errorf("download %s: %w", m.Filename, err)
+	}
+	if off > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", off))
 	}
 	client := &http.Client{Transport: &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
@@ -237,70 +486,71 @@ func Download(m Model, progress func(fraction float64)) error {
 	}}
 	resp, err := client.Do(req)
 	if err != nil {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
 		return fmt.Errorf("download %s: %w", m.Filename, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	switch {
+	case off > 0 && resp.StatusCode == http.StatusPartialContent:
+		if !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", off)) {
+			return fmt.Errorf("download %s: the server resumed at the wrong place (%s)", m.Filename, resp.Header.Get("Content-Range"))
+		}
+	case resp.StatusCode == http.StatusOK:
+		// The whole file came back (no resume): start the part over.
+		off = 0
+		h.Reset()
+	default:
 		return fmt.Errorf("download %s: HTTP %d", m.Filename, resp.StatusCode)
 	}
-
-	tmp, err := os.CreateTemp(dir, "."+m.Filename+".*.part")
-	if err != nil {
-		return fmt.Errorf("create temp: %w", err)
+	// The server sends the file from off: what is after it on disk goes.
+	if err := part.Truncate(off); err != nil {
+		return fmt.Errorf("download %s: %w", m.Filename, err)
 	}
-	tmpPath := tmp.Name()
-	defer os.Remove(tmpPath) // no-op after a successful rename
+	if _, err := part.Seek(off, io.SeekStart); err != nil {
+		return fmt.Errorf("download %s: %w", m.Filename, err)
+	}
+	got.Store(off)
 
-	h := sha256.New()
-	pr := &progressReader{r: resp.Body, total: m.SizeBytes, cb: progress, onRead: func() { stall.Reset(stallTimeout) }}
-	if _, err := io.Copy(io.MultiWriter(tmp, h), pr); err != nil {
-		tmp.Close()
+	body := readFunc(func(b []byte) (int, error) {
+		n, err := resp.Body.Read(b)
+		if n > 0 {
+			stall.Reset(stallTimeout)
+			got.Add(int64(n))
+		}
+		return n, err
+	})
+	if _, err := io.Copy(io.MultiWriter(part, h), body); err != nil {
+		if parent.Err() != nil {
+			return parent.Err()
+		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("download %s: stalled — no data for %s", m.Filename, stallTimeout)
 		}
 		return fmt.Errorf("download %s: %w", m.Filename, err)
 	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp: %w", err)
-	}
 
-	if got := hex.EncodeToString(h.Sum(nil)); got != m.SHA256 {
-		return fmt.Errorf("checksum mismatch for %s (got %s, want %s)", m.Filename, got, m.SHA256)
+	if sum := hex.EncodeToString(h.Sum(nil)); sum != m.SHA256 {
+		// A bad file must not resume: the next try starts from zero.
+		os.Remove(partPath(m))
+		return fmt.Errorf("checksum mismatch for %s (got %s, want %s)", m.Filename, sum, m.SHA256)
 	}
-
-	if err := os.Rename(tmpPath, Path(m)); err != nil {
+	if err := part.Sync(); err != nil {
+		return fmt.Errorf("write %s: %w", m.Filename, err)
+	}
+	// Renamed while it is still open, and so locked: a second downloader
+	// that opened the .part file cannot lock it and cut the model short.
+	if err := os.Rename(partPath(m), Path(m)); err != nil {
 		return fmt.Errorf("install %s: %w", m.Filename, err)
+	}
+	if afterRename != nil {
+		afterRename()
 	}
 	return nil
 }
 
-// progressReader reports download progress at most ~10x/sec via cb, and calls
-// onRead on every non-empty read so the caller can reset a stall watchdog.
-type progressReader struct {
-	r      io.Reader
-	total  int64
-	read   int64
-	cb     func(float64)
-	onRead func()
-	lastAt time.Time
-}
+// readFunc is an io.Reader made of a function.
+type readFunc func([]byte) (int, error)
 
-func (p *progressReader) Read(b []byte) (int, error) {
-	n, err := p.r.Read(b)
-	if n > 0 && p.onRead != nil {
-		p.onRead()
-	}
-	p.read += int64(n)
-	if p.cb != nil && p.total > 0 {
-		now := time.Now()
-		if err != nil || now.Sub(p.lastAt) > 100*time.Millisecond {
-			p.lastAt = now
-			frac := float64(p.read) / float64(p.total)
-			if frac > 1 {
-				frac = 1
-			}
-			p.cb(frac)
-		}
-	}
-	return n, err
-}
+func (f readFunc) Read(b []byte) (int, error) { return f(b) }

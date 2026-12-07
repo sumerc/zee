@@ -84,10 +84,35 @@ func EnsureDir() error {
 	return nil
 }
 
+// SetTranscribeEnabled turns transcribe_log.txt and the saved recordings on
+// or off. After Init it opens or closes the log at once, so a settings
+// change needs no restart.
 func SetTranscribeEnabled(on bool) {
 	logMu.Lock()
+	defer logMu.Unlock()
 	transcribeOn = on
-	logMu.Unlock()
+	if diagFile == nil {
+		return // Init opens it
+	}
+	if on && transcribeFile == nil {
+		if err := openTranscribe(); err != nil {
+			diagLog.Warn().Msg("transcribe_log_open: " + err.Error())
+		}
+	} else if !on && transcribeFile != nil {
+		transcribeFile.Close()
+		transcribeFile = nil
+	}
+}
+
+// openTranscribe opens transcribe_log.txt for appending. Callers hold logMu.
+func openTranscribe() error {
+	path := filepath.Join(dir, "transcribe_log.txt")
+	rotateIfLarge(path)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err == nil {
+		transcribeFile = f
+	}
+	return err
 }
 
 // maxLogSize caps each append-only log file: logging is always on, so without
@@ -122,10 +147,7 @@ func Init() error {
 	}
 
 	if transcribeOn {
-		transcribePath := filepath.Join(dir, "transcribe_log.txt")
-		rotateIfLarge(transcribePath)
-		transcribeFile, err = os.OpenFile(transcribePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-		if err != nil {
+		if err = openTranscribe(); err != nil {
 			diagFile.Close()
 			return err
 		}
@@ -302,10 +324,11 @@ type Recording struct {
 // that was pasted instead of Recording.Text, or the error that made zee paste
 // the raw text.
 type PostTranscript struct {
-	Profile string
-	Model   string
-	Text    string
-	Error   string
+	Profile  string
+	Provider string
+	Model    string
+	Text     string
+	Error    string
 }
 
 // Transcription appends the text to transcribe_log.txt and, when there is
@@ -317,7 +340,10 @@ type PostTranscript struct {
 // `make bench-local WAV=<dir>/recordings` walks, so the folder doubles as an
 // eval corpus: add a corrected reference.txt beside a transcript.txt.
 func Transcription(r Recording) {
-	if !logReady.Load() || transcribeFile == nil {
+	logMu.Lock()
+	on := transcribeFile != nil
+	logMu.Unlock()
+	if !logReady.Load() || !on {
 		return
 	}
 	now := time.Now()
@@ -331,6 +357,9 @@ func Transcription(r Recording) {
 	}
 	logMu.Lock()
 	defer logMu.Unlock()
+	if transcribeFile == nil {
+		return // turned off while the clip was saved
+	}
 	line := fmt.Sprintf("%s\t[%d]\t%s\t%s", now.Format("2006-01-02 15:04:05"), pid, rel, lineEscaper.Replace(r.Text))
 	if r.Post.Text != "" {
 		line += "\t" + lineEscaper.Replace(r.Post.Text)
@@ -376,7 +405,7 @@ func saveRecording(now time.Time, r Recording) (string, error) {
 		"transcript.txt":      []byte(r.Text + "\n"),
 	}
 	if p := r.Post; p.Profile != "" {
-		post := map[string]any{"profile": p.Profile, "model": p.Model}
+		post := map[string]any{"profile": p.Profile, "provider": p.Provider, "model": p.Model}
 		if p.Error != "" {
 			post["error"] = p.Error
 		}

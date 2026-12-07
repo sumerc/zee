@@ -1,0 +1,1028 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Zee Settings</title>
+<script type="module" src="/wails/runtime.js"></script>
+<style>
+:root {
+  --bg: rgba(242, 242, 245, 0.78);
+  --card: rgba(255, 255, 255, 0.82);
+  --line: rgba(0, 0, 0, 0.07);
+  --text: #1d1d1f;
+  --muted: #86868b;
+  --accent: #0a84ff;
+  --field: rgba(0, 0, 0, 0.045);
+  --hover: rgba(0, 0, 0, 0.05);
+  --sel: rgba(10, 132, 255, 0.12);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --neon-bg: #0b0b0d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: rgba(28, 28, 30, 0.62);
+    --card: rgba(255, 255, 255, 0.055);
+    --line: rgba(255, 255, 255, 0.07);
+    --text: #f5f5f7;
+    --muted: #8e8e93;
+    --field: rgba(255, 255, 255, 0.07);
+    --hover: rgba(255, 255, 255, 0.06);
+    --sel: rgba(10, 132, 255, 0.24);
+    --shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+    --neon-bg: #000;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg); color: var(--text);
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, Cantarell, Ubuntu, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none; user-select: none; cursor: default;
+  display: flex; flex-direction: column;
+}
+
+/* Toolbar: icon above label, as macOS preference windows do. */
+header { --wails-draggable: drag; display: flex; justify-content: center; padding: 10px 0 8px; }
+.tabs { --wails-draggable: no-drag; display: flex; gap: 4px; }
+.tabs button {
+  border: 0; background: none; color: var(--muted); font: inherit; font-size: 11.5px; font-weight: 500;
+  width: 92px; padding: 6px 0 5px; border-radius: 8px; display: flex; flex-direction: column; align-items: center; gap: 3px;
+  transition: background .12s, color .12s;
+}
+.tabs button:hover { background: var(--hover); }
+.tabs button.on { background: var(--hover); color: var(--accent); }
+.tabs svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.tabs button:not(.on) span { color: var(--text); }
+
+/* The window has a fixed size and the page never scrolls: each tab fills
+   main, and on Profiles the prompt box takes the height that is left. */
+main { flex: 1; min-height: 0; overflow: hidden; padding: 4px 32px 24px; }
+section { display: none; max-width: 640px; height: 100%; margin: 0 auto; animation: fade .18s ease; }
+section.on { display: flex; flex-direction: column; }
+section > * { flex: none; }
+@keyframes fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+h2 { font-size: 13px; font-weight: 600; margin: 22px 2px 8px; }
+h2 .sub { display: block; font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 1px; }
+section > h2:first-child { margin-top: 12px; }
+.card { background: var(--card); border-radius: 10px; box-shadow: var(--shadow); }
+.row { display: flex; align-items: center; gap: 14px; padding: 10px 14px; min-height: 44px; }
+.row + .row { border-top: 1px solid var(--line); }
+.row .label { flex: 1; min-width: 0; }
+.hint { display: block; color: var(--muted); font-size: 12px; margin-top: 1px; }
+.hint.path { font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin-top: 4px; -webkit-user-select: text; user-select: text; word-break: break-all; }
+.row .label .hint { max-width: 470px; }
+
+select, input[type=text], input[type=number], textarea {
+  font: inherit; color: var(--text); background: var(--field);
+  border: 1px solid transparent; border-radius: 6px; padding: 4px 8px;
+  -webkit-user-select: text; user-select: text; transition: border-color .12s, box-shadow .12s;
+}
+select { min-width: 210px; }
+select:focus, input:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(10,132,255,.18); }
+input[type=number] { width: 72px; text-align: right; }
+.unit { color: var(--muted); margin-left: -8px; }
+
+.switch { position: relative; width: 36px; height: 21px; flex: none; }
+.switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+.switch span { position: absolute; inset: 0; background: var(--field); border-radius: 11px; transition: .16s; box-shadow: inset 0 0 0 0.5px var(--line); }
+.switch span::after { content: ""; position: absolute; width: 17px; height: 17px; left: 2px; top: 2px;
+  background: #fff; border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: .16s; }
+.switch input:checked + span { background: #34c759; }
+.switch input:checked + span::after { transform: translateX(15px); }
+.switch input:disabled + span { opacity: .45; }
+.kbd { font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--field);
+  padding: 3px 9px; border-radius: 6px; box-shadow: inset 0 -1px 0 var(--line); }
+
+/* A profile tag: a solid pill in the profile's colour, as None is in blue.
+   The colour's own brightness picks dark or white text. */
+.tag { --c: #8e8e93; --ink: #1d1d1f; display: inline-flex; align-items: center; height: 22px; padding: 0 10px;
+  border-radius: 11px; font-size: 12px; font-weight: 500; white-space: nowrap; background: var(--c); color: var(--ink); }
+.tag.plain { background: var(--field); color: var(--text); }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--c); flex: none; }
+
+/* Mode: a three-part segmented control, as macOS draws one. */
+.segmented { display: inline-flex; padding: 2px; gap: 2px; background: var(--field); border-radius: 8px; }
+.segmented button { border: 0; background: none; font: inherit; font-weight: 500; color: var(--text);
+  padding: 4px 18px; border-radius: 6px; min-width: 78px; }
+.segmented button:hover:not(.on) { background: var(--hover); }
+.segmented button.on { background: var(--seg-on, #fff); box-shadow: 0 1px 2px rgba(0,0,0,.14), 0 0 0 0.5px rgba(0,0,0,.06); }
+@media (prefers-color-scheme: dark) { .segmented button.on { --seg-on: rgba(255,255,255,.2); } }
+.route { flex-direction: column; align-items: stretch; gap: 8px; padding-top: 12px; padding-bottom: 12px; }
+.route .flabel { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; }
+.route .flabel .hint { display: inline; margin: 0 0 0 4px; font-weight: 400; }
+.route .rows { display: flex; flex-direction: column; gap: 6px; max-height: 330px; overflow-y: auto; }
+/* Model row: the picker and a blue Test on one line; a command's text and
+   the Test result hang under it as the chosen entry's detail. */
+.engine { flex-direction: column; align-items: stretch; gap: 8px; }
+.has-cmd .route .rows { max-height: 130px; }
+.engine .top { display: flex; align-items: center; gap: 10px; }
+.engine .top .btn { padding: 4px 16px; }
+.engine .top .plus { width: 26px; height: 26px; font-size: 18px; font-weight: 300; color: var(--accent); background: var(--field); border-radius: 6px; margin-right: -2px; }
+.engine .top .plus:hover { background: var(--sel); }
+.engine > #cmd_extra:empty { display: none; }
+.cmdbox .cmdname { width: 240px; }
+.cmdbox, .engine .cmdresult { margin-left: 64px; }
+.cmdbox { display: flex; flex-direction: column; gap: 6px; }
+.cmdbox .cmdtext { height: auto; resize: none; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 7px 10px; white-space: pre-wrap; }
+.cmdbox .foot { display: flex; align-items: center; gap: 8px; }
+.cmdbox .foot .hint { flex: 1; margin: 0; }
+.cmdbox .foot .err { color: #ff453a; font-size: 12px; }
+.cmdbox .foot .err:empty { display: none; }
+.cmdbox .hint code, .cmdresult .mono { font: 11px ui-monospace, Menlo, Consolas, monospace; }
+.cmdbox .hint code { background: var(--field); padding: 0 4px; border-radius: 4px; }
+.cmdresult:empty { display: none; }
+.cmdresult { font-size: 12px; background: var(--field); border-radius: 6px; padding: 7px 10px; display: flex; flex-direction: column; gap: 3px; }
+.cmdresult .good b { color: #30a14e; }
+@media (prefers-color-scheme: dark) { .cmdresult .good b { color: #32d74b; } }
+.cmdresult .out { -webkit-user-select: text; user-select: text; }
+.cmdresult .bad { color: #ff453a; white-space: pre-wrap; -webkit-user-select: text; user-select: text; }
+.cmdresult .muted, .muted { color: var(--muted); }
+.linkbtn.danger { color: #ff453a; margin-right: 4px; }
+.linkbtn.armed { padding: 2px 9px !important; border-radius: 5px; }
+.route .r { display: grid; grid-template-columns: 130px 1fr; align-items: center; gap: 10px; }
+.route .who { display: flex; align-items: center; gap: 8px; font-weight: 500; min-width: 0; }
+.route .who span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.route .apps { min-height: 30px; }
+.route .app.dup { box-shadow: inset 0 0 0 1px #ff9f0a; }
+.picker.link > button { min-width: 0; background: none; color: var(--accent); padding-left: 0; }
+.picker.link > button::after { display: none; }
+.route .head { color: var(--muted); font-size: 11px; font-weight: 500; margin-bottom: -2px; }
+.route .other { color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); padding-top: 8px; margin-top: 2px; }
+.route .other span:first-child, .route .head span:first-child { padding-left: 17px; }
+.route .other span:first-child { font-weight: 500; }
+
+/* Picker: a menu whose entries show the model's name, then a grey note. */
+.picker { position: relative; }
+.picker > button { font: inherit; color: var(--text); background: var(--field); border: 1px solid transparent; border-radius: 6px;
+  padding: 4px 26px 4px 8px; min-width: 250px; max-width: 330px; text-align: left; position: relative;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.picker > button::after { content: ""; position: absolute; right: 9px; top: 50%; width: 6px; height: 6px; margin-top: -5px;
+  border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+.picker > button:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(10,132,255,.18); }
+.picker .note { color: var(--muted); margin-left: 6px; font-size: 12px; }
+.picker > button .grp { color: var(--muted); }
+.picker > button:disabled { opacity: .55; }
+.hint.pin { color: var(--accent); }
+.picker .menu { display: none; position: fixed; z-index: 10; width: max-content; overflow-x: hidden;
+  max-width: 420px; max-height: 430px; overflow-y: auto; padding: 5px; border-radius: 9px;
+  background: var(--panel, #fff); box-shadow: 0 10px 32px rgba(0,0,0,.24), 0 0 0 0.5px var(--line); }
+@media (prefers-color-scheme: dark) { .picker .menu { --panel: #2c2c2e; } }
+.picker.open .menu { display: block; }
+.picker .group { color: var(--muted); font-size: 11px; font-weight: 600; padding: 7px 10px 3px; }
+.picker .opt { display: flex; flex-direction: column; padding: 5px 12px 6px 24px; line-height: 1.3; border-radius: 5px; position: relative; }
+.picker .opt > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.picker .opt.on::before { content: "✓"; position: absolute; left: 8px; top: 6px; font-size: 11px; }
+.picker .opt .note { margin: 1px 0 0; font-size: 11.5px; }
+.picker .opt:hover, .picker .opt.hi { background: var(--accent); color: #fff; }
+.picker .opt:hover .note, .picker .opt.hi .note { color: rgba(255,255,255,.8); }
+.linkbtn { border: 0; background: none; color: var(--accent); font: inherit; padding: 0; margin-left: 6px; }
+
+/* Profiles: list on the left, the chosen profile on the right. */
+.split { display: grid; grid-template-columns: 168px 1fr; flex: 1 1 0; min-height: 0; overflow: hidden; }
+.list .items { overflow-y: auto; }
+.list { border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 6px; }
+.list .items { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.list .item { display: flex; align-items: center; gap: 8px; padding: 6px 9px; border-radius: 7px; font-weight: 500; }
+.list .item:hover { background: var(--hover); }
+.list .item.on { background: var(--sel); }
+.list .tools { display: flex; gap: 2px; border-top: 1px solid var(--line); padding-top: 6px; margin-top: 6px; }
+.icon-btn { border: 0; background: none; color: var(--text); width: 26px; height: 22px; border-radius: 5px; font-size: 16px; line-height: 1; }
+.icon-btn:hover { background: var(--hover); }
+.icon-btn:disabled { color: var(--muted); opacity: .5; }
+.list input { margin: 2px 0; width: 100%; }
+.list .sep { height: 1px; background: var(--line); margin: 5px 8px; flex: none; }
+.list .item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+
+.detail { padding: 14px 18px 14px; display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; }
+.field.grow { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.field.grow textarea { flex: 1; min-height: 60px; height: auto; resize: none; }
+.field > .flabel { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12px; margin-bottom: 6px; }
+.field input[type=text] { width: 100%; }
+.info { position: relative; display: inline-flex; width: 15px; height: 15px; border-radius: 50%;
+  align-items: center; justify-content: center; font: italic 600 10px Georgia, serif; color: var(--muted);
+  box-shadow: inset 0 0 0 1px var(--muted); }
+.info .tip { display: none; position: absolute; left: 22px; top: -6px; width: 270px; z-index: 5;
+  background: var(--panel, #fff); color: var(--text); font: 12px/1.45 -apple-system, system-ui, sans-serif; font-style: normal;
+  padding: 10px 12px; border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.22), 0 0 0 0.5px var(--line); }
+.info:hover .tip { display: block; }
+.tip code { font: 11px ui-monospace, Menlo, Consolas, monospace; background: var(--field); padding: 0 4px; border-radius: 4px; }
+@media (prefers-color-scheme: dark) { .info .tip { --panel: #2c2c2e; } }
+
+
+.apps { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; background: var(--field); border-radius: 6px; padding: 5px; min-height: 32px; }
+.app { display: inline-flex; align-items: center; gap: 2px; background: var(--card); box-shadow: var(--shadow);
+  border-radius: 5px; padding: 1px 3px 1px 8px; font-size: 12px; }
+.app button { border: 0; background: none; color: var(--muted); padding: 0 4px; font-size: 13px; }
+.app button:hover { color: var(--text); }
+.apps input { flex: 1; min-width: 120px; background: none; border: 0; box-shadow: none !important; padding: 2px 4px; }
+/* The add key: shows while a word is typed, so Enter is not the only way in. */
+.apps .addkey { display: none; border: 0; border-radius: 5px; padding: 1px 7px; font-size: 11.5px; font-weight: 500;
+  color: #fff; background: var(--accent); }
+.apps .addkey.on { display: inline-flex; align-items: center; gap: 4px; }
+.apps .addkey kbd { font: inherit; opacity: .75; }
+
+textarea.desc { height: auto; min-height: 0; resize: none; font: inherit; line-height: 1.45; padding: 6px 8px; }
+textarea { width: 100%; height: 210px; resize: vertical; padding: 9px 10px;
+  font: 11.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.vars { color: var(--muted); font-size: 11.5px; margin-top: 5px; }
+.vars code { font: 11px ui-monospace, Menlo, Consolas, monospace; background: var(--field); padding: 0 4px; border-radius: 4px; color: var(--text); }
+.actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.actions .err { flex: 1; color: #ff453a; font-size: 12px; white-space: pre-wrap; }
+.btn { font: inherit; font-weight: 500; border: 0; border-radius: 6px; padding: 4px 14px; background: var(--field); color: var(--text); }
+.btn.primary { background: var(--accent); color: #fff; }
+.btn:disabled { opacity: .4; }
+
+.about { text-align: center; padding-top: 36px; }
+.about img { width: 116px; height: 116px; filter: drop-shadow(0 8px 18px rgba(0,0,0,.22)); }
+.about h1 { font-size: 24px; font-weight: 700; letter-spacing: -.01em; margin: 16px 0 0; }
+.about .tagline { color: var(--muted); margin-top: 2px; }
+.about .ver { display: inline-block; margin-top: 14px; font: 11.5px ui-monospace, Menlo, Consolas, monospace;
+  background: var(--field); padding: 3px 10px; border-radius: 10px; -webkit-user-select: text; user-select: text; }
+.about .path { margin-top: 40px; color: var(--muted); font-size: 11.5px; }
+.about .path code { display: block; margin-top: 3px; font: 11px ui-monospace, Menlo, Consolas, monospace; -webkit-user-select: text; user-select: text; word-break: break-all; }
+
+/* A key field: always on the right. A set key is dots behind a green check;
+   typing shows Save inside the field, an empty set field shows × to remove. */
+.keyfield { position: relative; display: flex; align-items: center; }
+.keyfield input { width: 300px; padding: 5px 62px 5px 9px; font: 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.keyfield.set input { padding-left: 27px; }
+.keyfield.set input::placeholder { color: var(--text); opacity: .55; letter-spacing: 1px; }
+.keyfield .mark { position: absolute; left: 9px; color: #30a14e; font-size: 12px; font-weight: 700; pointer-events: none; }
+@media (prefers-color-scheme: dark) { .keyfield .mark { color: #32d74b; } }
+.keyfield .act { position: absolute; right: 4px; border: 0; border-radius: 5px; font: inherit; font-size: 12px; font-weight: 500; padding: 2px 9px; }
+.keyfield .act.save { background: var(--accent); color: #fff; }
+.keyfield .act.remove { background: none; color: var(--muted); font-size: 15px; line-height: 1; padding: 2px 7px; }
+.keyfield .eye { position: absolute; right: 30px; border: 0; background: none; padding: 2px 3px; border-radius: 5px; display: flex; color: var(--muted); }
+.keyfield .eye[hidden] { display: none; }
+.keyfield .eye:hover { color: var(--text); background: var(--hover); }
+.keyfield .eye svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.keyfield .act.remove:hover { color: #ff453a; background: var(--hover); }
+.armed, .keyfield .act.armed { background: #ff453a !important; color: #fff !important; width: auto !important; font-size: 12px !important; font-weight: 500; padding: 2px 9px !important; }
+.err-line:empty { display: none; }
+.err-line { color: #ff453a; font-size: 12px; margin: 0 2px 8px; }
+.hint .warn { color: #ff9f0a; }
+
+/* A model that is not on this computer: its menu entry cannot be picked
+   and has a Download button; while it downloads, the entry shows the
+   progress under its name and fills a thin bar. */
+.picker .opt.off { color: var(--muted); }
+.picker .opt.off:hover, .picker .opt.off.hi { background: none; color: var(--muted); }
+.picker .opt.off:hover .note, .picker .opt.off.hi .note { color: var(--muted); }
+.picker .opt.dl { display: grid; grid-template-columns: 1fr auto; column-gap: 14px; align-items: center; }
+.picker .opt.dl > .name, .picker .opt.dl > .note { grid-column: 1; }
+.picker .opt.dl > .name { color: var(--muted); }
+.picker .opt.dl:hover, .picker .opt.dl.hi { background: none; color: inherit; }
+.picker .opt.dl:hover .note, .picker .opt.dl.hi .note { color: var(--muted); }
+.picker .opt.dl .note.bad { color: #ff453a !important; }
+.picker .opt.dl .note .num { font-variant-numeric: tabular-nums; }
+.dlbtn { grid-column: 2; grid-row: 1 / span 2; border: 0; border-radius: 11px; font: inherit; font-size: 11.5px; font-weight: 600;
+  padding: 2px 0; width: 78px; text-align: center; background: var(--field); color: var(--accent); }
+.dlbtn:hover { background: var(--accent); color: #fff; }
+.dlbtn.x { color: var(--text); }
+.dlbtn.x:hover { background: var(--hover); color: var(--text); }
+.prog { grid-column: 1; height: 3px; border-radius: 2px; background: var(--field); margin-top: 4px; overflow: hidden; }
+.prog > div { height: 100%; width: 0; background: var(--accent); border-radius: 2px; transition: width .3s linear; }
+#toast { position: fixed; bottom: 16px; left: 50%; transform: translate(-50%, 6px);
+  background: rgba(30,30,32,.86); color: #fff; padding: 6px 14px; border-radius: 14px;
+  font-size: 12px; opacity: 0; transition: opacity .18s, transform .18s; pointer-events: none;
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+#toast.on { opacity: 1; transform: translate(-50%, 0); }
+</style>
+</head>
+<body>
+<header>
+  <nav class="tabs">
+    <button data-tab="general" class="on">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      <span>General</span></button>
+    <button data-tab="transcribe">
+      <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      <span>Transcribe</span></button>
+    <button data-tab="post">
+      <svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>
+      <span>Post-processing</span></button>
+    <button data-tab="profiles">
+      <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+      <span>Profiles</span></button>
+    <button data-tab="keys">
+      <svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M16 7l3 3M14 9l2 2"/></svg>
+      <span>API keys</span></button>
+    <button data-tab="about">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+      <span>About</span></button>
+  </nav>
+</header>
+<main>
+  <section id="general" class="on">
+    <h2>Recording</h2>
+    <div class="card">
+      <div class="row"><div class="label">Microphone<span class="hint" id="device_hint"></span></div><div class="picker" id="device"></div></div>
+      <div class="row"><div class="label">Hotkey<span class="hint">Hold to record, release to transcribe.</span></div>
+        <div class="picker" id="hotkey"></div></div>
+    </div>
+    <h2>Behaviour</h2>
+    <div class="card">
+      <div class="row"><div class="label">Auto-paste<span class="hint">Paste the text into the frontmost app.</span></div>
+        <label class="switch"><input type="checkbox" id="auto_paste"><span></span></label></div>
+      <div class="row"><div class="label">Start at login<span class="hint" id="login_hint"></span></div>
+        <label class="switch"><input type="checkbox" id="auto_start"><span></span></label></div>
+    </div>
+    <h2>Advanced</h2>
+    <div class="card">
+      <div class="row"><div class="label">Save recordings
+        <span class="hint">Keeps the audio and the transcript of every recording in the logs folder on this computer. Use it to replay or benchmark your own voice. Nothing is sent anywhere, and nothing is deleted: the folder grows until you clear it.</span></div>
+        <label class="switch"><input type="checkbox" id="save_recordings"><span></span></label></div>
+      <div class="row"><div class="label">Logs
+        <span class="hint">Diagnostic logs are always on and stay on this computer. Attach them to a bug report.</span>
+        <span class="hint path" id="log_dir"></span></div>
+        <button class="btn" id="reveal_logs">Show in Finder</button></div>
+    </div>
+  </section>
+
+  <section id="transcribe">
+    <h2>Speech to text</h2>
+    <div class="card">
+      <div class="row"><div class="label">Model<span class="hint" id="model_hint"></span></div><div class="picker" id="model"></div></div>
+      <div class="row"><div class="label">Language<span class="hint" id="language_hint"></span></div><div class="picker" id="language"></div></div>
+      <div class="row"><div class="label">Vocabulary hints<span class="hint" id="hints_hint"></span></div>
+        <button class="btn" id="edit_hints">Edit hints.txt</button></div>
+    </div>
+  </section>
+
+  <section id="post">
+    <h2>Post-processing<span class="sub">An LLM rewrites each transcript with a profile before it is pasted.</span></h2>
+    <div class="card">
+      <div class="row engine">
+        <div class="top"><div class="label">Model<span class="hint" id="post_model_hint"></span></div>
+          <div class="picker" id="post_model"></div><button class="icon-btn plus" id="post_new" title="New command">+</button><button class="btn primary" id="post_test" title="Run a sample sentence through this model">Test</button></div>
+        <div id="cmd_extra"></div>
+        <div class="cmdresult" id="post_result"></div>
+      </div>
+      <div class="row"><div class="label">Mode<span class="hint" id="mode_hint"></span></div>
+        <div class="segmented" id="mode"><button data-mode="off">Off</button><button data-mode="profile">Profile</button><button data-mode="auto">Auto</button></div></div>
+      <div id="mode_extra"></div>
+    </div>
+  </section>
+
+  <section id="profiles">
+    <h2>Profiles<span class="sub">What each profile does with the transcript.</span></h2>
+    <div class="card split">
+      <div class="list">
+        <div class="items" id="plist"></div>
+        <div class="tools">
+          <button class="icon-btn" id="p_add" title="New profile, a copy of the selected one">+</button>
+          <button class="icon-btn" id="p_del" title="Delete the selected profile">−</button>
+        </div>
+      </div>
+      <div class="detail" id="pdetail"></div>
+    </div>
+  </section>
+
+  <section id="keys">
+    <h2>API keys<span class="sub">Cloud models need a key from their provider. Keys stay on this computer, in credentials.json.</span></h2>
+    <div class="err-line" id="keys_error"></div>
+    <div class="card" id="keylist"></div>
+  </section>
+
+  <section id="about">
+    <div class="about">
+      <img src="/icon.png" alt="">
+      <h1>Zee</h1>
+      <div class="tagline">Push-to-talk transcription</div>
+      <div class="ver" id="version"></div>
+      <div class="path">Settings file<code id="config_path"></code></div>
+    </div>
+  </section>
+</main>
+<div id="toast">Saved</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, {dataset, ...props} = {}, ...kids) => {
+  const e = Object.assign(document.createElement(tag), props);
+  if (dataset) Object.assign(e.dataset, dataset);
+  e.append(...kids);
+  return e;
+};
+let st = null;
+// sel is the profile shown on the right.
+let sel = null;
+const drafts = {}; // unsaved prompt text, by profile
+
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tabs button, section").forEach(e => e.classList.remove("on"));
+  b.classList.add("on");
+  $(b.dataset.tab).classList.add("on");
+});
+
+// picker fills box with a menu of items [value, name, note, group]: the
+// name, then the note in grey on its own line, as a native select cannot
+// draw. Every list in the window uses it, so they all look the same. pick
+// gets the chosen value. opts.placeholder is the button text when value is
+// none of the items. The button shows only the name: the notes help to
+// choose, so only the open menu shows them. An item's
+// fifth field set to true greys it out so it cannot be picked; a local
+// model ID there marks a model that is not on this computer:
+// it cannot be picked, and shows a Download button or the download's
+// progress. A menu open before a re-render opens again, so a download's
+// progress stays in view.
+function picker(box, items, value, pick, opts = {}) {
+  const old = box.querySelector(".menu"), wasOpen = box.classList.contains("open"), scroll = old?.scrollTop, width = old?.offsetWidth;
+  box._close?.();
+  const cur = items.find(i => i[0] === value);
+  const shown = cur || (opts.placeholder ? null : items[0]);
+  const note = t => t ? [el("span", {className: "note", textContent: t})] : [];
+  // The chosen entry shows its group first, in grey ("Local · Whisper"), so
+  // a model name alone never leaves its provider unclear.
+  const btn = el("button", {}, ...(!shown ? [opts.placeholder] : shown[3] ? [el("span", {className: "grp", textContent: shown[3] + " · "}), shown[1]] : [shown[1]]));
+  const menu = el("div", {className: "menu"}), rows = [];
+  let group, hi = -1;
+  for (const it of items) {
+    if (it[3] && it[3] !== group) menu.appendChild(el("div", {className: "group", textContent: group = it[3]}));
+    const o = el("div", {className: "opt" + (it === shown ? " on" : "")}, el("span", {className: "name", textContent: it[1]}), ...(it[4] ? [] : note(it[2])));
+    o.onclick = () => { close(); if (it !== cur) pick(it[0]); };
+    if (it[4] === true) { o.classList.add("off"); o.onclick = null; }
+    else if (it[4]) { o.classList.add("dl"); o.append(...dlParts(it[4], it[2])); o.onclick = null; }
+    menu.appendChild(o); rows.push(o);
+  }
+  const outside = e => { if (!box.contains(e.target)) close(); };
+  const close = box._close = () => { box.classList.remove("open"); document.removeEventListener("mousedown", outside); };
+  const mark = i => { rows[hi]?.classList.remove("hi"); hi = (i + rows.length) % rows.length; rows[hi].classList.add("hi"); rows[hi].scrollIntoView({block: "nearest"}); };
+  // The menu is placed on the window, not in the page, so a scrolling or
+  // clipped parent (the Auto table) never cuts it or grows a scroll bar.
+  // Its width is fixed once open, so text that changes in it (a download's
+  // numbers) never makes it jump; minW keeps a reopened menu as wide.
+  const open = (minW = 0) => {
+    box.classList.add("open");
+    const r = btn.getBoundingClientRect();
+    menu.style.width = "";
+    menu.style.minWidth = Math.max(r.width, minW) + "px";
+    menu.style.maxHeight = "";
+    const below = innerHeight - r.bottom - 12, above = r.top - 12;
+    const up = menu.offsetHeight > below && above > below;
+    menu.style.maxHeight = (up ? above : below) + "px";
+    menu.style.top = (up ? r.top - 4 - menu.offsetHeight : r.bottom + 4) + "px";
+    menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + "px";
+    menu.style.width = menu.offsetWidth + "px";
+    document.addEventListener("mousedown", outside);
+    rows[items.indexOf(shown)]?.scrollIntoView({block: "nearest"});
+  };
+  btn.onclick = () => box.classList.contains("open") ? close() : open();
+  btn.onkeydown = e => {
+    const isOpen = box.classList.contains("open");
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (!isOpen) open(); mark(hi < 0 ? Math.max(0, items.indexOf(shown)) : hi + (e.key === "ArrowDown" ? 1 : -1)); }
+    else if (e.key === "Enter" && isOpen && hi >= 0) { e.preventDefault(); rows[hi].click(); }
+    else if (e.key === "Escape") close();
+  };
+  btn.onblur = () => setTimeout(() => { if (!box.contains(document.activeElement)) close(); }, 150);
+  menu.onmousedown = e => e.preventDefault(); // keeps focus on the button, so blur does not close it first
+  box.replaceChildren(btn, menu);
+  if (wasOpen) { open(width); menu.scrollTop = scroll; }
+  return box;
+}
+
+// ink is dark text on a light colour and white on a dark one.
+function ink(hex) {
+  const n = parseInt(hex.slice(1), 16), lin = v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
+  const L = .2126 * lin(n >> 16) + .7152 * lin(n >> 8 & 255) + .0722 * lin(n & 255);
+  return L > .28 ? "#1d1d1f" : "#fff";
+}
+const tag = (name, color) => {
+  const t = el("span", {className: color ? "tag" : "tag plain", textContent: name});
+  if (color) { t.style.setProperty("--c", color); t.style.setProperty("--ink", ink(color)); }
+  return t;
+};
+const profileByName = n => st.profiles.find(p => p.name === n);
+
+function render() {
+  // The presets, plus the current hotkey when it is not one of them.
+  const hks = [...st.hotkeys];
+  let cur = hks.findIndex(h => h.label === st.hotkey.label);
+  if (cur < 0) cur = hks.push(st.hotkey) - 1;
+  const spaced = l => l.replace(/Space$/, "").split("").join(" ") + (l.endsWith("Space") ? " Space" : "");
+  picker($("hotkey"), hks.map((h, i) => [i, spaced(h.label)]), cur, i => save({hotkey: hks[i]}));
+  // System default first. A saved mic that is unplugged stays listed but
+  // cannot be picked: zee records from the system default meanwhile and
+  // goes back to the saved mic when it is plugged in again, so the choice
+  // is kept and the default shows as the one in use.
+  const mics = [["", "System default", "Follows the input chosen in System Settings"],
+                ...st.devices.map(d => [d, d, st.bluetooth?.includes(d) ? "Bluetooth · lower audio quality" : ""])];
+  const away = st.device && !st.devices.includes(st.device);
+  if (away) mics.push([st.device, st.device, "Not connected", undefined, true]);
+  picker($("device"), mics, away ? "" : st.device, v => save({device: v}));
+  $("device_hint").textContent = away ? `${st.device} is not connected. zee uses the system default until it is plugged in again.` : "";
+  $("save_recordings").checked = st.save_recordings;
+  $("log_dir").textContent = st.log_dir;
+  $("auto_paste").checked = st.auto_paste;
+  $("auto_start").checked = st.auto_start;
+  // Only Zee.app in Applications can start at login, not a dev build.
+  $("auto_start").disabled = !st.login_available;
+  $("login_hint").textContent = st.login_available ? "" : "Works for Zee.app in Applications, not for a dev build.";
+
+  const prov = st.providers.find(p => p.name === st.provider) || st.providers[0];
+  const curModel = st.model || prov.models[0].id;
+  picker($("model"), st.providers.flatMap(p => p.models.map(m => [p.name + "\u0000" + m.id, m.label, dlNote(m.size, keyNote(p.name, m.detail)), p.group, m.size && m.id])),
+         prov.name + "\u0000" + curModel, v => {
+    const [p, m] = v.split("\u0000"); save({provider: p, model: m});
+  });
+  const model = prov.models.find(m => m.id === curModel) || prov.models[0];
+  const langs = model.languages?.length ? model.languages : [{Code: "", Label: "Auto-detect"}, {Code: "en", Label: "English"}];
+  picker($("language"), langs.map(l => [l.Code, l.Label]), langs.some(l => l.Code === st.language) ? st.language : langs[0].Code,
+         v => save({language: v}));
+
+  keyHint($("model_hint"), prov.name, "Local models run on this computer; the others send the audio to their provider.");
+  // hints.txt goes to the model when it takes hints, and to post-processing
+  // prompts ({{.Hints}}). With neither, editing it changes nothing.
+  $("edit_hints").disabled = !prov.hints && !st.post_active;
+  $("hints_hint").textContent = prov.hints ? "Names and terms the model should spell right, one per line. Post-processing prompts get them too."
+    : st.post_active ? "This model ignores hints; post-processing prompts still get them."
+    : "This model ignores hints, and post-processing is off.";
+  lockPins();
+  keyHint($("post_model_hint"), st.post_provider, "");
+  picker($("post_model"), st.post_choices.map(c => [c.Provider + "\u0000" + c.Model, c.Label || c.Model, dlNote(c.Size, keyNote(c.Provider, c.Note)), c.Group, c.Size && c.Model]),
+         st.post_provider + "\u0000" + st.post_model, v => {
+    newCmd = false;
+    const [p, m] = v.split("\u0000"); save({post_provider: p, post_model: m});
+  });
+  $("post_new").onclick = () => { newCmd = true; engineTest = null; render(); };
+  renderEngine();
+
+  if (!profileByName(sel)) sel = profileByName(st.post_active) ? st.post_active : st.profiles[0]?.name ?? null;
+  renderMode();
+  renderList();
+  renderDetail();
+
+  renderKeys();
+  missingHints();
+  renderDownloads();
+  $("version").textContent = st.version;
+  $("config_path").textContent = st.config_path;
+}
+
+const colorOf = p => p.color || st.colors[0];
+const dotted = (name, color) => { const d = el("span", {className: "dot"}); d.style.setProperty("--c", color); return [d, name]; };
+let lastProfile = null; // the profile Profile mode goes back to
+
+function renderList() {
+  $("plist").replaceChildren(...st.profiles.map(p => {
+    const it = el("div", {className: "item" + (p.name === sel ? " on" : "")}, ...dotted(el("span", {className: "name", textContent: p.name}), colorOf(p)));
+    it.onclick = () => { sel = p.name; renderList(); renderDetail(); };
+    return it;
+  }));
+  $("p_del").disabled = !sel;
+}
+
+// renderMode draws the Mode control and, under it, what the mode does.
+function renderMode() {
+  const a = st.post_active, mode = a === "" ? "off" : a === "auto" ? "auto" : "profile";
+  if (mode === "profile") lastProfile = a;
+  document.querySelectorAll("#mode button").forEach(b => b.classList.toggle("on", b.dataset.mode === mode));
+  $("mode_hint").textContent = {off: "The transcript is pasted as spoken.",
+    profile: "Every transcript runs through one profile.",
+    auto: "The app you dictate into picks the profile."}[mode];
+
+  if (mode === "off") return $("mode_extra").replaceChildren();
+  if (mode === "profile") {
+    const pick = picker(el("div", {className: "picker"}), st.profiles.map(p => [p.name, p.name, p.description]), a,
+                        v => save({post_active: v}));
+    const p = profileByName(a);
+    const edit = el("button", {className: "linkbtn", textContent: "Edit…"});
+    edit.onclick = () => { sel = a; renderList(); renderDetail(); document.querySelector('[data-tab=profiles]').click(); };
+    return $("mode_extra").replaceChildren(el("div", {className: "row"},
+      el("div", {className: "label"}, "Profile", el("span", {className: "hint"}, p?.description || "", edit)), pick));
+  }
+  $("mode_extra").replaceChildren(routing());
+}
+
+// pending are profiles given an empty Routing row, before their first word.
+const pending = new Set();
+
+// routing is the Auto table: one row per profile with app words, in name
+// order, which is the order zee tries them in.
+function routing() {
+  const shown = st.profiles.filter(p => p.applications?.length || pending.has(p.name));
+  const owner = {}; // word → first profile that has it
+  for (const p of shown) for (const w of p.applications || []) owner[w.toLowerCase()] ??= p.name;
+
+  const rows = shown.map(p => {
+    const apps = p.applications || [];
+    const setApps = list => { if (!list.length) pending.delete(p.name); return save({profile: {name: p.name, applications: list}}); };
+    const add = el("input", {type: "text", placeholder: apps.length ? "Add an app…" : "Type an app name, e.g. Slack"});
+    const word = () => add.value.trim().replace(/,$/, "");
+    const commit = () => { const v = word(); if (v) { pending.delete(p.name); setApps([...apps, v]); } };
+    const addKey = el("button", {className: "addkey", title: "Add (Enter)"}, "Add", el("kbd", {textContent: "↵"}));
+    addKey.onmousedown = e => e.preventDefault(); // keep the focus in the field
+    addKey.onclick = commit;
+    add.oninput = () => addKey.classList.toggle("on", !!word());
+    add.onkeydown = e => {
+      if ((e.key === "Enter" || e.key === ",") && word()) { e.preventDefault(); commit(); }
+      if (e.key === "Backspace" && !add.value && apps.length) setApps(apps.slice(0, -1));
+      if (e.key === "Escape" && !apps.length) { pending.delete(p.name); renderMode(); }
+    };
+    const box = el("div", {className: "apps"}, ...apps.map((w, i) => {
+      const x = el("button", {textContent: "×", title: "Remove"});
+      x.onclick = () => setApps(apps.filter((_, j) => j !== i));
+      const first = owner[w.toLowerCase()];
+      return el("span", {className: "app" + (first !== p.name ? " dup" : ""),
+        title: first !== p.name ? `Also under ${first}, which is tried first: ${first} wins.` : ""}, w, x);
+    }), add, addKey);
+    box.onclick = e => { if (e.target === box) add.focus(); };
+    if (pending.has(p.name) && !apps.length) setTimeout(() => add.focus());
+    return el("div", {className: "r"}, el("div", {className: "who"}, ...dotted(el("span", {textContent: p.name}), colorOf(p))), box);
+  });
+
+  const free = st.profiles.filter(p => !shown.includes(p));
+  if (free.length) {
+    const pick = picker(el("div", {className: "picker link"}), free.map(p => [p.name, p.name, p.description]), null,
+                        v => { pending.add(v); renderMode(); }, {placeholder: "+ Add a profile…"});
+    rows.push(el("div", {className: "r addrow"}, pick, el("span")));
+  }
+  rows.push(el("div", {className: "r other"}, el("span", {textContent: "Other apps"}),
+    el("span", {textContent: "No post-processing: the transcript is pasted as it is."})));
+
+  const info = el("span", {className: "info", textContent: "i"});
+  info.appendChild(el("span", {className: "tip", innerHTML:
+    "When you press the hotkey, zee looks at the app in front. Each word on the right is part of an app's name; case does not matter.<br><br>" +
+    "<code>slack</code> → Slack, <code>mail</code> → Mail, <code>code</code> → Visual Studio Code.<br><br>" +
+    "Profiles are tried top to bottom; the first match wins. An outlined word is also under an earlier profile, so that one wins."}));
+  return el("div", {className: "row route"},
+    el("div", {className: "flabel"}, "Which profile, in which app", info),
+    el("div", {className: "r head"}, el("span", {textContent: "Profile"}), el("span", {textContent: "Used when the app's name contains"})),
+    el("div", {className: "rows"}, ...rows));
+}
+document.querySelectorAll("#mode button").forEach(b => b.onclick = () => {
+  const m = b.dataset.mode;
+  if (m === "off") return save({post_active: ""});
+  if (m === "auto") return save({post_active: "auto"});
+  if (profileByName(st.post_active)) return;
+  const name = profileByName(lastProfile) ? lastProfile : profileByName(sel) ? sel : st.profiles[0]?.name;
+  if (name) save({post_active: name});
+});
+
+function renderDetail() {
+  const p = profileByName(sel);
+  if (!p) { $("pdetail").replaceChildren(el("div", {className: "hint", textContent: "No profiles. Press + to add one."})); return; }
+
+  const desc = el("textarea", {className: "desc", value: p.description || "", rows: 2, placeholder: "What this profile does. The tray shows it as a tooltip."});
+  desc.onchange = () => save({profile: {name: p.name, description: desc.value}});
+
+
+  const ta = el("textarea", {value: drafts[p.name] ?? p.prompt, spellcheck: false});
+  const err = el("span", {className: "err"});
+  const saveBtn = el("button", {className: "btn primary", textContent: "Save prompt", disabled: true});
+  const revert = el("button", {className: "btn", textContent: "Revert", disabled: true});
+  ta.oninput = () => {
+    if (ta.value === p.prompt) delete drafts[p.name]; else drafts[p.name] = ta.value;
+    saveBtn.disabled = revert.disabled = !(p.name in drafts);
+    err.textContent = "";
+  };
+  revert.onclick = () => { ta.value = p.prompt; ta.oninput(); };
+  saveBtn.onclick = async () => {
+    const msg = await save({profile: {name: p.name, prompt: ta.value}}, true);
+    if (msg) { err.textContent = msg; return; }
+    delete drafts[p.name]; renderDetail();
+  };
+  ta.oninput();
+
+  $("pdetail").replaceChildren(
+    el("div", {className: "field"}, el("div", {className: "flabel", textContent: "Description"}), desc),
+    el("div", {className: "field grow"}, el("div", {className: "flabel", textContent: "Prompt"}), ta,
+      el("div", {className: "vars", innerHTML: "Variables: <code>{{.Language}}</code> <code>{{.Hints}}</code> · <code>{{if .Hints}}…{{end}}</code> leaves a part out when it is empty."}),
+      el("div", {className: "actions"}, err, revert, saveBtn)),
+  );
+}
+
+$("p_add").onclick = () => {
+  const input = el("input", {type: "text", placeholder: "Name, then Enter"});
+  $("plist").appendChild(input);
+  input.focus();
+  input.onkeydown = async e => {
+    if (e.key === "Escape") return renderList();
+    if (e.key !== "Enter") return;
+    const name = input.value.trim();
+    const msg = await save({profile: {name, new: true, copy_from: sel}}, true);
+    if (msg) { input.setCustomValidity(msg); input.reportValidity(); return; }
+    sel = name; render();
+  };
+  input.onblur = () => setTimeout(renderList, 150);
+};
+$("p_del").onclick = async () => {
+  if (sel) arm($("p_del"), "Delete", () => save({delete: sel}));
+};
+
+// newCmd: the Model row is adding a command (the + button). engineTest is
+// the last Test result, with the model or command line it ran.
+let newCmd = false, engineTest = null;
+
+// testView is a Test result: the rewrite and its time, or the error, and
+// the program that ran.
+function testView(r) {
+  if (r === "running") return [el("span", {className: "muted", textContent: "Running…"})];
+  const sec = r.ms ? (r.ms / 1000).toFixed(1) + " s" : "";
+  return [r.error ? el("div", {className: "bad", textContent: "✕ " + r.error})
+                  : el("div", {className: "good"}, el("b", {textContent: "✓ " + sec}), " with ", el("i", {textContent: r.profile}), ": ",
+                       el("span", {className: "out", textContent: "“" + r.output + "”"})),
+          r.path ? el("div", {className: "muted mono", textContent: "→ " + r.path}) : ""];
+}
+
+// renderEngine draws what hangs under the Model row. For a command, or a
+// new one from +, its name and its text, both editable in place; Save shows
+// once one of them changes. For every model, the Test result: Test runs the
+// model as chosen, or the command as typed.
+function renderEngine() {
+  const cur = !newCmd && st.post_provider === "command" ? st.commands.find(c => c.name === st.post_model) : null;
+  $("post").classList.toggle("has-cmd", newCmd || !!cur);
+  let box = null;
+  const key = () => box ? "cmd\u0000" + box.value : "model\u0000" + st.post_provider + "\u0000" + st.post_model;
+  const res = $("post_result");
+  const showTest = () => res.replaceChildren(...(engineTest && engineTest.key === key() ? testView(engineTest.r) : []));
+  const test = $("post_test");
+  test.disabled = false;
+  test.onclick = async () => {
+    const k = key();
+    engineTest = {key: k, r: "running"}; showTest(); test.disabled = true;
+    // zee runs it on the profile and model shown here; with a typed command,
+    // on that command line.
+    const body = {active: st.post_active, provider: st.post_provider, model: st.post_model};
+    if (box) body.line = box.value;
+    const r = await (await fetch("/api/test", {method: "POST", body: JSON.stringify(body)})).json();
+    test.disabled = false;
+    if (engineTest?.key === k) { engineTest.r = r; showTest(); }
+  };
+  if (!newCmd && !cur) { $("cmd_extra").replaceChildren(); return showTest(); }
+
+  const name = el("input", {type: "text", className: "cmdname", placeholder: "Name, e.g. claude-haiku", spellcheck: false, value: cur?.name ?? ""});
+  box = el("textarea", {className: "cmdtext", rows: 4, spellcheck: false, value: cur?.line ?? "",
+    placeholder: "claude -p\n  --model claude-haiku-5-5\n  --system-prompt {{prompt}}"});
+  const err = el("span", {className: "err"});
+  const saveBtn = el("button", {className: "btn", textContent: newCmd ? "Add" : "Save"});
+  const cancel = el("button", {className: "btn", textContent: "Cancel"});
+  const del = el("button", {className: "linkbtn danger", textContent: "Delete", hidden: newCmd});
+  const sync = () => {
+    const dirty = newCmd || name.value.trim() !== cur.name || box.value !== cur.line;
+    saveBtn.hidden = cancel.hidden = !dirty;
+    saveBtn.disabled = !name.value.trim() || !box.value.trim();
+    test.disabled = !box.value.trim();
+    err.textContent = "";
+    showTest();
+  };
+  name.oninput = box.oninput = sync;
+  saveBtn.onclick = async () => {
+    const t = engineTest, n = name.value.trim();
+    const msg = await save({command: newCmd ? {name: n, line: box.value, new: true} : {name: cur.name, rename: n, line: box.value}}, true);
+    if (msg) { err.textContent = msg; return; }
+    newCmd = false;
+    // The saved text is reformatted; a test of the same command still counts.
+    if (t && t.r !== "running") { const c = st.commands.find(c => c.name === st.post_model); if (c) engineTest = {key: "cmd\u0000" + c.line, r: t.r}; }
+    render();
+  };
+  // Cancel drops a new command, or puts back the saved name and text.
+  cancel.onclick = () => { newCmd = false; engineTest = null; render(); };
+  del.onclick = () => arm(del, "Delete " + cur?.name + "?", () => { engineTest = null; return save({command: {name: cur.name, delete: true}}); });
+  sync();
+  if (newCmd) setTimeout(() => name.focus());
+
+  $("cmd_extra").replaceChildren(el("div", {className: "cmdbox"},
+    name,
+    box,
+    el("div", {className: "foot"},
+      el("span", {className: "hint", innerHTML: "One program; arguments can span lines. stdin: the transcript · <code>{{prompt}}</code>: the profile's prompt · stdout: the rewrite"}),
+      err, del, cancel, saveBtn)));
+}
+
+// lockPins locks the settings zee's command line set for this run (-lang tr,
+// -debug-transcribe…): they show as they run, and a change here would not
+// apply until zee starts without the flag.
+function lockPins() {
+  const rows = {};
+  const ids = {provider: "model", hints: "edit_hints"};
+  for (const [k, flag] of Object.entries(st.pinned || {})) (rows[ids[k] || k] ??= []).push(flag);
+  for (const [id, flags] of Object.entries(rows)) {
+    const ctl = $(id);
+    if (!ctl) continue;
+    (ctl.matches("input, button") ? ctl : ctl.querySelector("button")).disabled = true;
+    const label = ctl.closest(".row").querySelector(".label");
+    label.querySelector(".pin")?.remove();
+    label.append(el("span", {className: "hint pin", textContent: `Set by ${flags.join(" and ")} for this run.`}));
+  }
+}
+
+// keyNote adds "No API key" to a model's note when its provider has none.
+const keyNote = (provider, note) => needsKey(provider) ? [note, "No API key"].filter(Boolean).join(" · ") : note;
+// keyHint fills a Model row's hint: a warning with an "Add key…" link when
+// the chosen model's provider has no key, else the usual text.
+function keyHint(hint, provider, text) {
+  const k = st.keys.find(k => k.provider === provider);
+  if (!k || k.set) return hint.replaceChildren(text);
+  hint.replaceChildren(el("span", {className: "warn", textContent: `No ${k.label} API key, so this model cannot run. `}),
+    el("button", {className: "linkbtn", textContent: "Add key…", onclick: () => openKeys(provider)}));
+}
+
+// needsKey: a cloud provider with no key. Local providers and commands need none.
+const needsKey = provider => st.keys.some(k => k.provider === provider && !k.set);
+// focusKey is the provider whose field takes the focus on the next render.
+let focusKey = null;
+const openKeys = provider => { focusKey = provider; document.querySelector('[data-tab=keys]').click(); renderKeys(); };
+
+// renderKeys lists the cloud providers, each with its key field always on
+// the right. For a saved key the page gets only whether one is set and its
+// first and last four characters (its hint; dots for a key too short for
+// one). The full key comes only from GET /api/key, when the eye button asks
+// for it. Pasting a new key replaces the saved one on Save or Enter.
+const EYE = '<svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF = '<svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/></svg>';
+function renderKeys() {
+  $("keys_error").textContent = st.keys_error ? "credentials.json cannot be read, so keys cannot be changed here: " + st.keys_error : "";
+  $("keylist").replaceChildren(...st.keys.map(k => {
+    const input = el("input", {type: "password", spellcheck: false, autocomplete: "off", disabled: !!st.keys_error,
+      placeholder: k.set ? (k.hint || "••••••••••••••••") : `Paste your ${k.label} key`});
+    const act = el("button", {className: "act"});
+    // The eye fetches the saved key only when clicked, and shows it in the
+    // field; editing it there and saving replaces it.
+    const eye = el("button", {className: "eye", title: "Show the key", hidden: !k.set, innerHTML: EYE});
+    let shown = null;
+    eye.onmousedown = e => e.preventDefault();
+    eye.onclick = async () => {
+      if (shown === null) {
+        const r = await fetch("/api/key?provider=" + encodeURIComponent(k.provider));
+        if (!r.ok) return;
+        shown = await r.text();
+        input.type = "text"; input.value = shown; eye.innerHTML = EYE_OFF; eye.title = "Hide the key";
+      } else {
+        shown = null; input.type = "password"; input.value = ""; eye.innerHTML = EYE; eye.title = "Show the key";
+      }
+      sync();
+    };
+    const sync = () => {
+      const typed = !!input.value.trim() && input.value !== shown;
+      act.hidden = !typed && !k.set;
+      act.className = "act" + (typed ? " save" : " remove");
+      act.textContent = typed ? "Save" : "×";
+      act.title = typed ? "Save the key" : `Remove the ${k.label} key`;
+    };
+    act.onmousedown = e => e.preventDefault();
+    act.onclick = async () => {
+      if (!input.value.trim() || input.value === shown) return save({key: {provider: k.provider, value: ""}});
+      const msg = await save({key: {provider: k.provider, value: input.value}}, true);
+      if (msg) { input.setCustomValidity(msg); input.reportValidity(); }
+    };
+    input.oninput = () => { input.setCustomValidity(""); sync(); };
+    input.onkeydown = e => {
+      if (e.key === "Enter" && input.value.trim()) act.click();
+      if (e.key === "Escape") { input.value = ""; sync(); }
+    };
+    sync();
+    if (focusKey === k.provider) { focusKey = null; setTimeout(() => input.focus()); }
+    const mark = el("span", {className: "mark", textContent: "✓", title: "Key saved", hidden: !k.set});
+    return el("div", {className: "row key"},
+      el("div", {className: "label"}, k.label, el("span", {className: "hint", textContent: k.note})),
+      el("div", {className: "keyfield" + (k.set ? " set" : "")}, mark, input, eye, act));
+  }));
+}
+
+// arm asks for a second click before a delete: the webview shows no
+// confirm() dialog. The button turns red with the label; a second click
+// within 3 s runs it, else it goes back.
+function arm(btn, label, run) {
+  if (btn.classList.contains("armed")) { btn._reset(); return run(); }
+  const text = btn.textContent;
+  btn._reset = () => { clearTimeout(btn._t); btn.classList.remove("armed"); btn.textContent = text; btn.onmouseleave = null; };
+  btn.classList.add("armed");
+  btn.textContent = label;
+  btn._t = setTimeout(btn._reset, 3000);
+}
+
+// Local model downloads. A model that is not on this computer is listed
+// with its size and a Download button, and cannot be picked until it is on
+// disk. Its download shows in its own menu entry.
+const transModel = id => st.providers.flatMap(p => p.models.map(m => ({...m, provider: p.name}))).find(m => m.id === id);
+const postModel = id => st.post_choices.find(c => c.Model === id && c.Size);
+const dlName = id => transModel(id)?.label || postModel(id)?.Label || id;
+const mb = n => n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : Math.round(n / 1e6) + " MB";
+const dlNote = (size, note) => !size || note?.includes(size) ? note : [note, size].filter(Boolean).join(" · ");
+async function startDownload(id, cancel = false) {
+  const r = await fetch("/api/download", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({id, cancel})});
+  if (!r.ok) return toast((await r.text()).trim());
+  st = await r.json();
+  render();
+}
+
+// dlParts is what a missing model's menu entry shows after its name: the
+// note (or the progress, or the error) and its button.
+function dlParts(id, note) {
+  const d = st.downloads?.[id];
+  const btn = (text, title, fn, x) => {
+    const b = el("button", {className: "dlbtn" + (x ? " x" : ""), textContent: text, title});
+    b.onclick = e => { e.stopPropagation(); fn(); };
+    return b;
+  };
+  // A stopped download left part of the file: Resume goes on from there.
+  const partial = transModel(id)?.partial || postModel(id)?.Partial || 0;
+  if (!d && partial) return [el("span", {className: "note", textContent: `${note} · ${mb(partial)} downloaded`}),
+    btn("Resume", "Download the rest", () => startDownload(id))];
+  if (!d) return [el("span", {className: "note", textContent: note}), btn("Download", "Download this model", () => startDownload(id))];
+  if (d.err) return [el("span", {className: "note bad", textContent: "Download failed: " + d.err, title: d.err}),
+    btn("Retry", "Download again", () => startDownload(id))];
+  return [el("span", {className: "note"}, el("span", {className: "num", dataset: {dln: id}, textContent: `${mb(d.done)} of ${mb(d.total)}`})),
+    btn("Cancel", "Stop the download", () => startDownload(id, true), true),
+    el("div", {className: "prog"}, el("div", {dataset: {dlp: id}, style: `width:${100 * d.done / d.total}%`}))];
+}
+
+// renderDownloads moves each running download's numbers and bar in place,
+// so an open menu stays open while they move.
+function renderDownloads() {
+  for (const [id, d] of Object.entries(st.downloads || {})) {
+    for (const n of document.querySelectorAll(`[data-dln="${id}"]`)) n.textContent = `${mb(d.done)} of ${mb(d.total)}`;
+    for (const b of document.querySelectorAll(`[data-dlp="${id}"]`)) b.style.width = (100 * d.done / d.total) + "%";
+  }
+  pollDownloads();
+}
+
+// missingHints warns on a Model row whose model in use is not on disk.
+function missingHints() {
+  const ds = st.downloads || {};
+  // The model in use is not on disk (and not on its way): it cannot run.
+  const cur = st.model && transModel(st.model);
+  if (cur?.size && !ds[cur.id]) $("model_hint").replaceChildren(el("span", {className: "warn", textContent: "Not on this computer, so it cannot run. "}),
+    el("button", {className: "linkbtn", textContent: "Download " + cur.size, onclick: () => startDownload(cur.id)}));
+  const pc = postModel(st.post_model);
+  if (pc && st.post_provider === pc.Provider && !ds[pc.Model]) $("post_model_hint").replaceChildren(el("span", {className: "warn", textContent: "Not on this computer, so it cannot run. "}),
+    el("button", {className: "linkbtn", textContent: "Download " + pc.Size, onclick: () => startDownload(pc.Model)}));
+}
+
+// pollDownloads asks for the progress while a download runs. When one ends
+// (done, failed or cancelled), it reloads the whole state: a finished model
+// can now be picked, a stopped one can resume.
+let dlTimer = null, polling = false;
+function pollDownloads() {
+  const busy = Object.values(st.downloads || {}).some(d => !d.err);
+  if (!busy) { clearInterval(dlTimer); dlTimer = null; return; }
+  if (dlTimer) return;
+  dlTimer = setInterval(async () => {
+    if (polling) return;
+    polling = true;
+    try {
+      const ds = await (await fetch("/api/downloads")).json();
+      const before = st.downloads || {};
+      const ended = Object.keys(before).filter(id => !before[id].err && (!ds[id] || ds[id].err));
+      if (ended.length) {
+        const done = ended.filter(id => !ds[id]);
+        st = await (await fetch("/api/state")).json();
+        render();
+        if (done.length) toast(dlName(done[0]) + " downloaded");
+      } else {
+        st.downloads = ds;
+        renderDownloads();
+      }
+    } finally { polling = false; }
+  }, 300);
+}
+
+let toastTimer;
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").classList.remove("on"), text === "Saved" ? 900 : 2400);
+}
+// save sends one change and returns the error text, or "" when it is saved.
+// When zee did not save it, the reason shows and the page goes back to what
+// zee runs, so a picker or a switch never shows a value zee does not hold. A
+// caller with its own error line (inline) shows the reason there and keeps
+// what was typed.
+async function save(change, inline = false) {
+  const r = await fetch("/api/change", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(change)});
+  if (!r.ok) {
+    const msg = (await r.text()).trim();
+    if (!inline) {
+      toast(msg);
+      st = await (await fetch("/api/state")).json();
+      render();
+    }
+    return msg;
+  }
+  st = await r.json();
+  render();
+  toast("Saved");
+  return "";
+}
+
+$("save_recordings").onchange = e => save({save_recordings: e.target.checked});
+$("reveal_logs").onclick = () => fetch("/api/reveal-logs", {method: "POST"});
+$("edit_hints").onclick = async () => {
+  const r = await fetch("/api/open-hints", {method: "POST"});
+  if (!r.ok) toast((await r.text()).trim());
+};
+// The file manager's own name: Finder, Explorer, or Files.
+$("reveal_logs").textContent = /Mac/.test(navigator.platform) ? "Show in Finder" : /Win/.test(navigator.platform) ? "Show in Explorer" : "Open folder";
+$("auto_paste").onchange = e => save({auto_paste: e.target.checked});
+$("auto_start").onchange = e => save({auto_start: e.target.checked});
+
+fetch("/api/state").then(r => r.json()).then(s => { st = s; render(); });
+</script>
+</body>
+</html>

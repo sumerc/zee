@@ -94,6 +94,7 @@ func localProviderInfo(name, label, defaultID, defaultLang string, compiledIn, h
 		Label:        label,
 		Models:       modelInfos(models, langsFor),
 		Local:        true,
+		Hints:        hints,
 		DefaultModel: defaultID,
 		Available: func() bool {
 			m, ok := localmodel.ByID(defaultID)
@@ -199,26 +200,10 @@ func (p *localProvider) resolve(want string) (localmodel.Model, error) {
 }
 
 // IsLocal reports whether tr is an on-device provider. Local decode has no
-// streaming and no audio encoding, so the UI greys those out. Hints are a
-// per-engine capability, not a local/cloud one — ask SupportsHints.
+// streaming and no audio encoding, so the UI greys those out.
 func IsLocal(tr Transcriber) bool {
 	_, ok := tr.(*localProvider)
 	return ok
-}
-
-// SupportsHints reports whether tr actually uses the vocabulary in hints.txt,
-// so the tray greys the hints entry out where editing it would do nothing:
-// parakeet (no prompt surface) and every whisper decoder, local or Groq, which
-// is never sent hints because its prompt flips the output language (see
-// whisperEngine.Transcribe).
-func SupportsHints(tr Transcriber) bool {
-	switch p := tr.(type) {
-	case *localProvider:
-		return p.hints
-	case *Groq:
-		return false
-	}
-	return true
 }
 
 // Toucher is implemented by providers whose model can be prefetched at

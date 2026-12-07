@@ -7,25 +7,14 @@ import (
 	"zee/transcriber"
 )
 
-// ModelState drives how a model entry renders in the menu.
-type ModelState int
-
-const (
-	ModelReady         ModelState = iota // selectable now
-	ModelNeedsDownload                   // missing, user can fetch it (local)
-	ModelDownloading                     // fetch in progress (shows %)
-	ModelUnavailable                     // can't be used (e.g. cloud, no key)
-)
-
+// Model is one transcription model, for the status line: it names the active
+// one by its group ("Groq", "Local") and label.
 type Model struct {
-	Provider      string // e.g. "groq", "openai", "parakeet"
-	ProviderLabel string // e.g. "Groq"
-	Group         string // menu heading; contiguous entries sharing it render as one submenu (both local engines under "Local")
-	ModelID       string // e.g. "whisper-large-v3-turbo"
-	Label         string // model display name
-	State         ModelState
-	Detail        string // size when NeedsDownload, percent when Downloading
-	Active        bool
+	Provider string // e.g. "groq", "openai", "parakeet"
+	Group    string // e.g. "Groq"; both local engines are "Local"
+	ModelID  string // e.g. "whisper-large-v3-turbo"
+	Label    string // model display name
+	Active   bool
 }
 
 var (
@@ -36,99 +25,42 @@ var (
 	recordFn   func()
 	stopFn     func()
 
-	// trayMu guards all mutable tray state below (recording, the device
-	// list, the model list, the language fields, the hints toggle). It is held
-	// only around field reads/writes — never across a systray update or a
-	// callback, both of which re-enter these accessors and would deadlock.
+	// trayMu guards all mutable tray state below. It is held only around
+	// field reads/writes — never across a systray update or a callback, both
+	// of which re-enter these accessors and would deadlock.
 	trayMu sync.Mutex
 
 	recording bool
 
-	deviceNames []string
-	deviceSel   string
-	deviceCb    func(string)
+	models []Model
 
-	autoPasteOn bool
-	autoPasteCb func(bool)
+	langCode   string // effective language for the active model ("" = auto-detect)
+	langIntent string // user's saved choice; survives models that can't offer it
+	langCb     func(code string)
 
-	loginOn        bool
-	loginAvailable = true
-	loginCb        func(bool) error
-
-	models  []Model
-	modelCb func(provider, model string)
-
-	isBTFn func(string) bool
-
-	langCode   string // effective language shown for the active model ("" = auto-detect)
-	langIntent string // user's persisted choice; survives models that can't offer it
-	// langCb reports whether the change was accepted; a user click that is
-	// denied (busy engine) must not move the menu's checkmark. Derived changes
-	// (persist=false) are always accepted.
-	langCb func(code string, persist bool) bool
-
-	postProfiles []PostProfile // Post-Transcribe entries after "None"
-	postActive   string        // selected profile; "" = None
-	postCb       func(name string)
-
-	appVersion     string
-	checkUpdateCb  func()
-	saveAudioCb    func()
-	editHintsCb    func()
-	editSettingsCb func()
-	editCredsCb    func()
-	reloadCfgCb    func()
-	hotkeyLabel    string // display-only current push-to-talk combo (e.g. "⌥Space")
+	appVersion    string
+	checkUpdateCb func()
+	saveAudioCb   func()
+	settingsCb    func()
+	hotkeyLabel   string // display-only current push-to-talk combo (e.g. "⌥Space")
 )
 
 var languages []transcriber.Language // set via SetLanguages
 
 func OnCopyLast(fn func())        { copyLastFn = fn }
 func OnRecord(start, stop func()) { recordFn = start; stopFn = stop }
-func OnAutoPaste(fn func(bool))   { autoPasteCb = fn }
-func OnLogin(fn func(bool) error) { loginCb = fn }
 
-// SetAutoPaste / SetLogin set the checkbox state; before Init they seed the
-// menu build, after Init (config-file reload) they re-render the item.
-func SetAutoPaste(on bool) {
-	trayMu.Lock()
-	autoPasteOn = on
-	trayMu.Unlock()
-	updateAutoPasteItem(on)
-}
+// OnSettings is called by the Settings… item: everything that was once in
+// the tray's Settings menu is in the settings window.
+func OnSettings(fn func()) { settingsCb = fn }
 
-func SetLogin(on bool) {
-	trayMu.Lock()
-	loginOn = on
-	trayMu.Unlock()
-	updateLoginItem(on)
-}
-
-// SetLoginAvailable greys out "Start on Login" when auto-start does not apply to
-// this build (see login.Supported). Must be called before Init — it is read once
-// while the menu is built.
-func SetLoginAvailable(ok bool) {
-	trayMu.Lock()
-	loginAvailable = ok
-	trayMu.Unlock()
-}
-
-// SetRecording flips the menu between start and stop, and locks the device and
-// backend pickers for the duration — switching either mid-recording would pull
-// the ground out from under the session. The menu bar glyph does not change:
-// the overlay is what tells the user a recording is running.
+// SetRecording flips the menu between start and stop. The menu bar glyph does
+// not change: the overlay is what tells the user a recording is running.
 func SetRecording(rec bool) {
 	trayMu.Lock()
 	recording = rec
 	trayMu.Unlock()
 	updateRecordItem(rec)
-	if rec {
-		disableDevices()
-		disableBackend()
-	} else {
-		enableDevices()
-		enableBackend()
-	}
 }
 
 func SetError(msg string) {
@@ -143,159 +75,42 @@ func Quit() {
 	closeOnce.Do(func() { close(quitCh) })
 }
 
-func SetDevices(names []string, selected string, onSwitch func(name string)) {
-	trayMu.Lock()
-	deviceNames = names
-	deviceSel = selected
-	if onSwitch != nil {
-		deviceCb = onSwitch
-	}
-	trayMu.Unlock()
-}
-
-func SetModels(m []Model, onSwitch func(provider, model string)) {
+// SetModels lists the transcription models; the active one names the status
+// line.
+func SetModels(m []Model) {
 	trayMu.Lock()
 	models = m
-	modelCb = onSwitch
 	trayMu.Unlock()
 }
 
-// UpdateModelState re-renders a single model entry (used while a local model
-// downloads, and when it becomes ready). Safe to call from any goroutine.
-func UpdateModelState(provider, modelID string, state ModelState, detail string) {
-	trayMu.Lock()
-	idx := -1
-	for i := range models {
-		if models[i].Provider == provider && models[i].ModelID == modelID {
-			models[i].State = state
-			models[i].Detail = detail
-			idx = i
-			break
-		}
-	}
-	trayMu.Unlock()
-	if idx >= 0 {
-		updateModelItem(idx)
-	}
-}
-
-// SetActiveModel marks one model active (checked) and the rest inactive,
-// re-rendering only the entries that changed. Called by the app after a
-// successful model switch.
+// SetActiveModel marks one model active and the rest inactive. Called by the
+// app after a successful model switch.
 func SetActiveModel(provider, modelID string) {
 	trayMu.Lock()
-	var changed []int
 	for i := range models {
-		want := models[i].Provider == provider && models[i].ModelID == modelID
-		if models[i].Active != want {
-			models[i].Active = want
-			changed = append(changed, i)
-		}
+		models[i].Active = models[i].Provider == provider && models[i].ModelID == modelID
 	}
 	trayMu.Unlock()
-	for _, i := range changed {
-		updateModelItem(i)
-	}
 	updateStatus()
-}
-
-// modelTitle is the menu label for a model given its state.
-func modelTitle(m Model) string {
-	switch m.State {
-	case ModelNeedsDownload:
-		if m.Detail != "" {
-			return m.Label + " — download " + m.Detail
-		}
-		return m.Label + " — download"
-	case ModelDownloading:
-		if m.Detail != "" {
-			return m.Label + " — downloading " + m.Detail
-		}
-		return m.Label + " — downloading…"
-	default:
-		return m.Label
-	}
 }
 
 func SetLastRecording(dur time.Duration, totalMs float64) {
 	updateCopyLastTitle(fmt.Sprintf("Copy Last Recorded Text (%.1fs | %dms)", dur.Seconds(), int(totalMs)))
 }
 
-// hintsEnabled gates the "Edit Hints…" item: local providers ignore hints
-// (greedy decode has no biasing), so the item is greyed out when local is active.
-var hintsEnabled = true
+func SetVersion(v string)     { appVersion = v }
+func OnCheckUpdate(fn func()) { checkUpdateCb = fn }
+func OnSaveAudio(fn func())   { saveAudioCb = fn }
 
-// SetHintsEnabled greys out / restores the "Edit Hints…" menu item. Safe to
-// call before Init (the state is applied when the menu is built).
-func SetHintsEnabled(on bool) {
-	trayMu.Lock()
-	hintsEnabled = on
-	trayMu.Unlock()
-	setHintsEnabled(on)
-}
-
-func SetVersion(v string)         { appVersion = v }
-func OnCheckUpdate(fn func())     { checkUpdateCb = fn }
-func OnSaveAudio(fn func())       { saveAudioCb = fn }
-func OnEditHints(fn func())       { editHintsCb = fn }
-func OnEditSettings(fn func())    { editSettingsCb = fn }
-func OnEditCredentials(fn func()) { editCredsCb = fn }
-func OnReloadConfig(fn func())    { reloadCfgCb = fn }
-
-// PostProfile is one Post-Transcribe menu entry: the profile name and the
-// tooltip shown when hovering it.
-type PostProfile struct {
-	Name, Tip string
-}
-
-// noneTip is the tooltip of the None entry.
-const noneTip = "Paste the transcript as spoken."
-
-// SetPostTranscribe lists the post-transcribe profiles and marks the active one
-// ("" = None). Before Init it seeds the menu build; after Init (config-file
-// reload) it re-renders the submenu. A nil onSwitch keeps the current callback.
-func SetPostTranscribe(profiles []PostProfile, active string, onSwitch func(name string)) {
-	trayMu.Lock()
-	postProfiles, postActive = profiles, active
-	if onSwitch != nil {
-		postCb = onSwitch
-	}
-	trayMu.Unlock()
-	refreshPostMenu()
-}
-
-// postEntries is the Post-Transcribe submenu in order: None ("") first, then
-// the profiles. Caller holds trayMu.
-func postEntries() []PostProfile {
-	return append([]PostProfile{{Tip: noneTip}}, postProfiles...)
-}
-
-// choosePost records a click on the idx-th Post-Transcribe entry and reports
-// it; the platform click handler redraws the checkmarks.
-func choosePost(idx int) {
-	trayMu.Lock()
-	names := postEntries()
-	if idx >= len(names) {
-		trayMu.Unlock()
-		return
-	}
-	postActive = names[idx].Name
-	cb := postCb
-	trayMu.Unlock()
-	if cb != nil {
-		cb(names[idx].Name)
-	}
-}
-
-// SetHotkeyLabel sets the display-only current push-to-talk combo shown (and
-// disabled) in the menu, and the combo hint on the Start/Stop Recording item.
-// Before Init it seeds the menu build; after Init (config-file reload) it
-// re-renders both items.
+// SetHotkeyLabel sets the push-to-talk combo shown as a hint on the
+// Start/Stop Recording item. Before Init it seeds the menu build; after, it
+// re-renders the item.
 func SetHotkeyLabel(label string) {
 	trayMu.Lock()
 	hotkeyLabel = label
+	rec := recording
 	trayMu.Unlock()
-	updateHotkeyDisplay()
+	updateRecordItem(rec)
 }
 
 // recordTitle is the Start/Stop Recording menu label, with the current
@@ -314,10 +129,8 @@ func recordTitle(rec bool) string {
 	return title
 }
 
-// SelectLanguage changes the user's language intent from outside the menu
-// (config-file reload) and re-renders the checkmarks; the effective language
-// reaches the transcriber through the usual callback (persist=false — the
-// value came from the file, writing it back would be an echo).
+// SelectLanguage sets the user's saved language (startup, a settings save)
+// and applies the language the active model can offer.
 func SelectLanguage(code string) {
 	trayMu.Lock()
 	same := langIntent == code
@@ -329,29 +142,32 @@ func SelectLanguage(code string) {
 }
 
 // applyLanguage derives the effective language from the user's intent (the
-// fallback when the model can't offer the intent is applied to the transcriber
-// but never persisted, so switching back to a capable model restores the
-// intent), delivers it to the transcriber callback, and re-renders the
-// platform menu. Platform-neutral so config-file edits work without a menu.
+// fallback when the model can't offer the intent is applied to the
+// transcriber but never saved, so switching back to a capable model restores
+// the intent) and delivers it to the transcriber callback.
 func applyLanguage() {
 	trayMu.Lock()
 	langCode = effectiveLang(langIntent, languages)
 	cb, code := langCb, langCode
 	trayMu.Unlock()
 	if cb != nil {
-		cb(code, false)
+		cb(code)
 	}
-	refreshLanguageMenu()
+	updateStatus()
 }
 
-func SetLanguage(code string, onSwitch func(code string, persist bool) bool) {
+// SetLanguage seeds the language and the callback that applies it to the
+// transcriber.
+func SetLanguage(code string, apply func(code string)) {
 	trayMu.Lock()
 	langCode = code
 	langIntent = code
-	langCb = onSwitch
+	langCb = apply
 	trayMu.Unlock()
 }
 
+// SetLanguages sets the languages the active model offers, and applies the
+// effective language for it.
 func SetLanguages(langs []transcriber.Language) {
 	trayMu.Lock()
 	languages = langs
@@ -374,10 +190,6 @@ func effectiveLang(intent string, langs []transcriber.Language) string {
 		return langs[0].Code
 	}
 	return ""
-}
-
-func SetBTCheck(fn func(string) bool) {
-	isBTFn = fn
 }
 
 func statusText() string {
@@ -407,11 +219,4 @@ func statusText() string {
 
 func updateStatus() {
 	updateStatusItem(statusText())
-}
-
-func deviceDisplayName(name string) string {
-	if isBTFn != nil && isBTFn(name) {
-		return name + " [⚠ Lower audio quality]"
-	}
-	return name
 }

@@ -1,9 +1,15 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,8 +18,11 @@ import (
 	"zee/audio"
 	"zee/config"
 	"zee/encoder"
+	"zee/focus"
 	"zee/hotkey"
 	"zee/overlay"
+	"zee/posttranscribe"
+	"zee/settings"
 	"zee/transcriber"
 )
 
@@ -50,7 +59,7 @@ func TestRecordSessionsBlocksDuringInference(t *testing.T) {
 
 	sessions := make(chan recSession, 1)
 	loopDone := make(chan struct{})
-	go func() { recordSessions(func() audio.CaptureDevice { return capture }, sessions); close(loopDone) }()
+	go func() { recordSessions(func() audio.CaptureDevice { return capture }, sessions, nil); close(loopDone) }()
 
 	// Start a recording, let it capture briefly, then stop it (as a keyup would)
 	// so the 800ms "inference" begins.
@@ -121,7 +130,7 @@ func TestRecordSessionsPicksUpDeviceSwitch(t *testing.T) {
 
 	sessions := make(chan recSession, 1)
 	loopDone := make(chan struct{})
-	go func() { recordSessions(getCapture, sessions); close(loopDone) }()
+	go func() { recordSessions(getCapture, sessions, nil); close(loopDone) }()
 
 	runSession := func() {
 		want := atomic.LoadInt32(&cycles) + 1
@@ -320,7 +329,10 @@ func TestTagColor(t *testing.T) {
 	}
 
 	config.Update(func(s *config.Settings) {
-		s.PostTranscribe.Colors = map[string]string{"friendly": "#123456"}
+		s.PostTranscribe.Profiles = posttranscribe.Defaults()
+		f := s.PostTranscribe.Profiles["friendly"]
+		f.Color = "#123456"
+		s.PostTranscribe.Profiles["friendly"] = f
 	})
 	if c := tagColor("friendly"); c != "#123456" {
 		t.Errorf("friendly = %q, want the user's #123456 kept", c)
@@ -334,51 +346,52 @@ func TestTagColor(t *testing.T) {
 		t.Fatal(err)
 	}
 	pt := config.Get().PostTranscribe
-	if pt.Colors["clean"] != got || tagColor("clean") != got {
-		t.Errorf("clean = %q after reload, want its first colour %q kept", pt.Colors["clean"], got)
+	if pt.Profiles["clean"].Color != got || tagColor("clean") != got {
+		t.Errorf("clean = %q after reload, want its first colour %q kept", pt.Profiles["clean"].Color, got)
 	}
-	if c, ok := pt.Colors["professional"]; ok {
-		t.Errorf("professional = %q, want no colour for an unused profile", c)
+	if p, ok := pt.Profiles["polish"]; !ok || p.Color != "" {
+		t.Errorf("polish = %+v, %v; want the unused default profile kept without a colour", p, ok)
+	}
+}
+
+// TestLoadConfigCorrupt: a config.json that does not parse runs on the
+// defaults and is not saved over at startup.
+func TestLoadConfigCorrupt(t *testing.T) {
+	config.SetDir(t.TempDir())
+	bad := []byte(`{"language": "fr",`)
+	if err := os.WriteFile(config.SettingsPath(), bad, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if s := loadConfig(); s.Language != "en" {
+		t.Errorf("language = %q, want the default en", s.Language)
+	}
+	if got, err := os.ReadFile(config.SettingsPath()); err != nil || !bytes.Equal(got, bad) {
+		t.Errorf("config.json = %q, %v; want the user's file untouched", got, err)
 	}
 }
 
 // TestSetTagColor: a first pick writes a new map, so a reader holding the old
-// one never sees it change; a set colour and "none" change nothing.
+// one never sees it change; a set colour, "none" and an unknown name change
+// nothing.
 func TestSetTagColor(t *testing.T) {
-	old := map[string]string{"friendly": "#123456"}
+	old := map[string]config.Profile{"friendly": {Prompt: "x", Color: "#123456"}, "clean": {Prompt: "y"}}
 	var s config.Settings
-	s.PostTranscribe.Colors = old
+	s.PostTranscribe.Profiles = old
 
-	if c := setTagColor(&s, ""); c != "" || len(s.PostTranscribe.Colors) != 1 {
-		t.Errorf("setTagColor(\"\") = %q, colours %v; want none, unchanged", c, s.PostTranscribe.Colors)
+	for _, name := range []string{"", "pirate"} {
+		if c := setTagColor(&s, name); c != "" || s.PostTranscribe.Profiles["clean"].Color != "" {
+			t.Errorf("setTagColor(%q) = %q; want none, nothing changed", name, c)
+		}
 	}
 	if c := setTagColor(&s, "friendly"); c != "#123456" {
 		t.Errorf("friendly = %q, want #123456 kept", c)
 	}
 	c := setTagColor(&s, "clean")
-	if !slices.Contains(overlay.TagColors, c) || s.PostTranscribe.Colors["clean"] != c {
-		t.Errorf("clean = %q, colours %v; want a saved palette colour", c, s.PostTranscribe.Colors)
+	if !slices.Contains(overlay.TagColors, c) || s.PostTranscribe.Profiles["clean"].Color != c {
+		t.Errorf("clean = %q, profiles %v; want a saved palette colour", c, s.PostTranscribe.Profiles)
 	}
-	if _, ok := old["clean"]; ok {
+	if old["clean"].Color != "" {
 		t.Error("the colour was written into the map readers hold")
-	}
-}
-
-// TestResolvePost: an unknown profile name in config.json acts as None, so the
-// tray shows None and no recording runs the rewrite; config.json keeps the name.
-func TestResolvePost(t *testing.T) {
-	config.SetDir(t.TempDir())
-	if err := config.Load(); err != nil {
-		t.Fatal(err)
-	}
-	if got := resolvePost(config.PostTranscribe{Active: "frendly"}); got.Active != "" {
-		t.Errorf("unknown profile resolved to %q, want none", got.Active)
-	}
-	if got := resolvePost(config.PostTranscribe{Active: "friendly"}); got.Active != "friendly" {
-		t.Errorf("friendly resolved to %q, want it kept", got.Active)
-	}
-	if _, err := os.Stat(config.SettingsPath()); err == nil {
-		t.Error("config.json written for an unknown profile")
 	}
 }
 
@@ -453,5 +466,265 @@ func TestFinishTranscriptionHeldBackError(t *testing.T) {
 		if got != c.want {
 			t.Errorf("%s: last text = %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// TestRecordingPostAuto: with Auto, a recording runs the profile whose
+// applications word is in the focused app, and None when there is none; a
+// profile picked by hand ignores the app.
+func TestRecordingPostAuto(t *testing.T) {
+	config.SetDir(t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	defer func(f func() focus.App) { frontmost = f }(frontmost)
+	config.Update(func(s *config.Settings) {
+		s.PostTranscribe.Profiles = posttranscribe.Defaults()
+		p := s.PostTranscribe.Profiles["polish"]
+		p.Applications = []string{"claude"}
+		s.PostTranscribe.Profiles["polish"] = p
+		s.PostTranscribe.Active = posttranscribe.Auto
+	})
+	for _, tc := range []struct {
+		app  focus.App
+		want string
+	}{
+		{focus.App{Name: "Claude", BundleID: "com.anthropic.claudefordesktop"}, "polish"},
+		{focus.App{Name: "Ghostty", BundleID: "com.mitchellh.ghostty"}, ""},
+	} {
+		frontmost = func() focus.App { return tc.app }
+		if got, auto := recordingPost(); got.Active != tc.want || !auto {
+			t.Errorf("Auto in %s = %q, auto %v; want %q, auto", tc.app.Name, got.Active, auto, tc.want)
+		}
+	}
+	config.Update(func(s *config.Settings) { s.PostTranscribe.Active = "clean" })
+	if got, auto := recordingPost(); got.Active != "clean" || auto {
+		t.Errorf("clean picked by hand = %q, auto %v in Ghostty; want clean, not auto", got.Active, auto)
+	}
+}
+
+// TestSettingsEditWaitsForCycle: an edit from the settings window runs on
+// the record loop once the cycle in progress (recording and inference) has
+// ended, and holds the cycle while it runs, so a press is denied meanwhile.
+func TestSettingsEditWaitsForCycle(t *testing.T) {
+	audio.DisableBeep()
+	isRecording.Store(false)
+	fake := transcriber.NewFake("hello", nil)
+	fake.SetDelay(300 * time.Millisecond)
+	activeTranscriber = fake
+	ctx, err := audio.NewFakeContext("test/data/short.wav", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture, err := ctx.NewCapture(nil, audio.CaptureConfig{SampleRate: encoder.SampleRate, Channels: encoder.Channels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer capture.Close()
+	var cycles atomic.Int32
+	afterRecordCycle = func() { cycles.Add(1) }
+	defer func() { afterRecordCycle = nil }()
+
+	sessions := make(chan recSession, 1)
+	edits := make(chan func())
+	loopDone := make(chan struct{})
+	go func() {
+		recordSessions(func() audio.CaptureDevice { return capture }, sessions, edits)
+		close(loopDone)
+	}()
+
+	sessions <- recSession{Stop: resetStop(), SilenceClose: &atomic.Bool{}, Ended: make(chan struct{})}
+	time.Sleep(100 * time.Millisecond)
+	requestStop()
+	ran := make(chan [2]bool, 1)
+	go func() {
+		edits <- func() { ran <- [2]bool{cycles.Load() == 1, isRecording.Load()} }
+	}()
+	select {
+	case r := <-ran:
+		if !r[0] {
+			t.Error("the edit ran during the record cycle")
+		}
+		if !r[1] {
+			t.Error("the edit ran without holding the cycle")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the edit never ran")
+	}
+	close(sessions)
+	<-loopDone
+	if isRecording.Load() {
+		t.Error("isRecording still set after the edit")
+	}
+}
+
+// TestSettingsEditsKeepWriteBacks: zee is config.json's only writer. A
+// change from the window and what zee corrects in it (a hotkey it could not
+// register) are saved together, in one write, and the window's next change
+// keeps both: the window has no copy of its own to save over them.
+func TestSettingsEditsKeepWriteBacks(t *testing.T) {
+	config.SetDir(t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	kept := hotkey.Combo{Mods: []string{"ctrl"}, Key: 2, Label: "kept"}
+	run := func(s *config.Settings) { s.Hotkey = kept } // the new hotkey is rejected
+	edits := make(chan func())
+	defer close(edits)
+	go func() {
+		for f := range edits {
+			f()
+		}
+	}()
+	reqR, reqW := io.Pipe()
+	repR, repW := io.Pipe()
+	defer reqW.Close()
+	go serveSettings(reqR, repW, edits, func(c settings.Change) (config.Settings, error) { return applyEdit(c, run) }, nil)
+	dec := json.NewDecoder(repR)
+	read := func() settings.Reply {
+		var r settings.Reply
+		if err := dec.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := read(); r.ID != 0 || r.Settings.Language != config.Get().Language {
+		t.Fatalf("first reply %+v, want the settings at open", r)
+	}
+	send := func(id int, change string) settings.Reply {
+		fmt.Fprintf(reqW, "{\"id\":%d,\"change\":%s}\n", id, change)
+		return read()
+	}
+
+	r := send(1, `{"hotkey":{"mods":["alt"],"key":4,"label":"new"},"auto_paste":false}`)
+	if r.ID != 1 || r.Err != "" || r.Settings.Hotkey.Label != "kept" || r.Settings.AutoPaste {
+		t.Errorf("reply %+v, want auto_paste off and zee's hotkey", r)
+	}
+	fmt.Fprintln(reqW, "a line that is not a request")
+	if r := send(2, `{"language":"tr"}`); r.ID != 2 || r.Err != "" {
+		t.Errorf("reply %+v", r)
+	}
+	if err := config.Load(); err != nil { // what is on disk
+		t.Fatal(err)
+	}
+	if s := config.Get(); s.Hotkey.Label != "kept" || s.AutoPaste || s.Language != "tr" {
+		t.Errorf("config.json: hotkey %q, auto_paste %v, language %q; want kept, false, tr", s.Hotkey.Label, s.AutoPaste, s.Language)
+	}
+	if r := send(3, `{"profile":{"name":"gone","prompt":"x"}}`); r.ID != 3 || !strings.Contains(r.Err, "No profile") {
+		t.Errorf("refused change: %+v", r)
+	}
+}
+
+// TestSettingsTestOffLoop: the window's Test runs in zee, but neither on the
+// record loop nor in the request loop: while a slow test runs, a change is
+// still applied and answered, and the test's answer comes after it.
+func TestSettingsTestOffLoop(t *testing.T) {
+	config.SetDir(t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	edits := make(chan func())
+	defer close(edits)
+	go func() {
+		for f := range edits {
+			f()
+		}
+	}()
+	release := make(chan struct{})
+	got := make(chan settings.Test, 1)
+	test := func(tt settings.Test) settings.TestResult {
+		got <- tt
+		<-release // a command that takes a while
+		return settings.TestResult{Profile: tt.Active, Output: "rewritten"}
+	}
+	reqR, reqW := io.Pipe()
+	repR, repW := io.Pipe()
+	defer reqW.Close()
+	go serveSettings(reqR, repW, edits, func(c settings.Change) (config.Settings, error) { return applyEdit(c, func(*config.Settings) {}) }, test)
+	dec := json.NewDecoder(repR)
+	read := func() settings.Reply {
+		var r settings.Reply
+		if err := dec.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	read() // the settings at open
+
+	fmt.Fprintln(reqW, `{"id":1,"test":{"active":"clean","provider":"command","model":"x","line":"printf hi"}}`)
+	if tt := <-got; tt.Active != "clean" || tt.Provider != "command" || tt.Model != "x" || tt.Line == nil || *tt.Line != "printf hi" {
+		t.Errorf("test request %+v", tt)
+	}
+	fmt.Fprintln(reqW, `{"id":2,"change":{"language":"tr"}}`)
+	if r := read(); r.ID != 2 || r.Err != "" || r.Settings.Language != "tr" || r.Test != nil {
+		t.Fatalf("reply %+v, want the change answered while the test runs", r)
+	}
+	close(release)
+	if r := read(); r.ID != 1 || r.Test == nil || r.Test.Output != "rewritten" || r.Test.Profile != "clean" {
+		t.Errorf("test reply %+v", r)
+	}
+}
+
+// TestPinnedFlagsNotSaved: a setting zee's command line pinned (-lang tr,
+// -provider openai) runs as the flag set it, and reaches neither
+// config.json nor the window's reply, while the change itself is saved.
+func TestPinnedFlagsNotSaved(t *testing.T) {
+	config.SetDir(t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	before := config.Get()
+	pins := map[string]string{"language": "tr", "provider": "openai", "save_recordings": "true"}
+	if before.Language == "tr" || before.Provider == "openai" || before.SaveRecordings {
+		t.Fatalf("defaults %q/%q/%v already hold the pinned values", before.Language, before.Provider, before.SaveRecordings)
+	}
+	var ran config.Settings
+	// As applyCfg: the pins apply to the running copy only.
+	run := func(saved *config.Settings) {
+		s := *saved
+		keepFlags(&s, pins)
+		ran = s
+	}
+	var c settings.Change
+	if err := json.Unmarshal([]byte(`{"auto_paste":false}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := applyEdit(c, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ran.Language != "tr" || ran.Provider != "openai" || !ran.SaveRecordings || ran.AutoPaste {
+		t.Errorf("running: %q/%q/%v/%v, want tr/openai/true/false", ran.Language, ran.Provider, ran.SaveRecordings, ran.AutoPaste)
+	}
+	if reply.Language != before.Language || reply.Provider != before.Provider || reply.SaveRecordings || reply.AutoPaste {
+		t.Errorf("reply: %q/%q/%v/%v, want %q/%q/false/false", reply.Language, reply.Provider, reply.SaveRecordings, reply.AutoPaste, before.Language, before.Provider)
+	}
+	raw, err := os.ReadFile(config.SettingsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if s := config.Get(); s.Language != before.Language || s.Provider != before.Provider || s.SaveRecordings || s.AutoPaste {
+		t.Errorf("config.json: %q/%q/%v/%v, want %q/%q/false/false", s.Language, s.Provider, s.SaveRecordings, s.AutoPaste, before.Language, before.Provider)
+	}
+	if bytes.Contains(raw, []byte(`"openai"`)) || bytes.Contains(raw, []byte(`"tr"`)) {
+		t.Errorf("config.json holds a pinned value:\n%s", raw)
+	}
+}
+
+// TestServeSettingsLineTooLong: a request line over settingsLineMax stops
+// the reading, and serveSettings says why (openSettings then closes the
+// window's stdin).
+func TestServeSettingsLineTooLong(t *testing.T) {
+	config.SetDir(t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"id":1,"change":{"profile":{"name":"x","prompt":"` + strings.Repeat("a", settingsLineMax) + `"}}}` + "\n"
+	err := serveSettings(strings.NewReader(line), io.Discard, nil, nil, nil)
+	if !errors.Is(err, bufio.ErrTooLong) {
+		t.Errorf("err = %v, want bufio.ErrTooLong", err)
 	}
 }

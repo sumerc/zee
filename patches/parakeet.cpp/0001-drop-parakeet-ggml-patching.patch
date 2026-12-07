@@ -1,9 +1,119 @@
-diff --git a/third_party/ggml b/third_party/ggml
---- a/third_party/ggml
-+++ b/third_party/ggml
-@@ -1 +1 @@
--Subproject commit e705c5fed490514458bdd2eaddc43bd098fcce9b
-+Subproject commit e705c5fed490514458bdd2eaddc43bd098fcce9b-dirty
+diff --git a/scripts/apply_ggml_patches.sh b/scripts/apply_ggml_patches.sh
+deleted file mode 100755
+index ad7d320..0000000
+--- a/scripts/apply_ggml_patches.sh
++++ /dev/null
+@@ -1,110 +0,0 @@
+-#!/usr/bin/env bash
+-#
+-# apply_ggml_patches.sh
+-#
+-# Apply the in-tree ggml patches to third_party/ggml. Idempotent: re-running
+-# is a no-op once everything is applied.
+-#
+-# Patches live in third_party/ggml-patches/ and are applied in filename order
+-# (the numeric prefix from `git format-patch` gives us the right ordering).
+-#
+-# Usage:
+-#   bash scripts/apply_ggml_patches.sh
+-#
+-# Exits 0 on success, non-zero on any failure. Designed to be called by CMake
+-# during configure but also runnable standalone for debugging.
+-
+-set -euo pipefail
+-
+-# Resolve the project root from the script's own location so this works from
+-# any CWD (including CMake's build dir).
+-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+-PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+-GGML_DIR="${PROJECT_ROOT}/third_party/ggml"
+-PATCH_DIR="${PROJECT_ROOT}/third_party/ggml-patches"
+-
+-if [[ ! -d "${GGML_DIR}" ]]; then
+-    echo "error: ggml submodule not found at ${GGML_DIR}" >&2
+-    echo "       did you forget 'git submodule update --init --recursive'?" >&2
+-    exit 1
+-fi
+-
+-if [[ ! -d "${GGML_DIR}/.git" && ! -f "${GGML_DIR}/.git" ]]; then
+-    echo "error: ${GGML_DIR} is not a git repository" >&2
+-    exit 1
+-fi
+-
+-if [[ ! -d "${PATCH_DIR}" ]]; then
+-    echo "error: patch directory not found at ${PATCH_DIR}" >&2
+-    exit 1
+-fi
+-
+-shopt -s nullglob
+-PATCHES=("${PATCH_DIR}"/*.patch)
+-shopt -u nullglob
+-
+-if [[ ${#PATCHES[@]} -eq 0 ]]; then
+-    echo "ggml patches: no patches found in ${PATCH_DIR} (nothing to do)"
+-    exit 0
+-fi
+-
+-# Sort by filename so the numeric prefix (0001-, 0002-, ...) determines order.
+-IFS=$'\n' PATCHES=($(printf '%s\n' "${PATCHES[@]}" | sort))
+-unset IFS
+-
+-applied=0
+-skipped=0
+-
+-cd "${GGML_DIR}"
+-
+-# Serialise concurrent invocations against the shared submodule tree.  Several
+-# downstream consumers (e.g. LocalAI's per-CPU-variant build matrix) invoke
+-# CMake configure in parallel against the same sources clone, which makes the
+-# patch loop below race.  A best-effort flock on a sentinel file alongside the
+-# submodule serialises that window; we re-exec the script under flock so the
+-# rest of the body runs serially.
+-if [[ -z "${PARAKEET_PATCH_FLOCK_HELD:-}" ]] && command -v flock >/dev/null 2>&1; then
+-    LOCK_FILE="${PROJECT_ROOT}/third_party/.ggml-patch.lock"
+-    : > "${LOCK_FILE}" 2>/dev/null || true
+-    if [[ -e "${LOCK_FILE}" ]]; then
+-        export PARAKEET_PATCH_FLOCK_HELD=1
+-        SCRIPT_PATH="${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")"
+-        exec flock "${LOCK_FILE}" bash "${SCRIPT_PATH}" "$@"
+-    fi
+-fi
+-
+-for patch in "${PATCHES[@]}"; do
+-    name="$(basename "${patch}")"
+-
+-    # Already applied? `git apply --check --reverse` succeeds iff every hunk
+-    # is currently present in the tree (i.e. we *could* roll it back).
+-    if git apply --check --reverse "${patch}" >/dev/null 2>&1; then
+-        echo "ggml patches: skipping ${name} (already applied)"
+-        skipped=$((skipped + 1))
+-        continue
+-    fi
+-
+-    # Otherwise it must apply cleanly forward.
+-    if git apply --check "${patch}" >/dev/null 2>&1; then
+-        if ! git apply "${patch}"; then
+-            echo "error: failed to apply ${name} after --check succeeded" >&2
+-            echo "       this should not happen; the submodule tree may be dirty" >&2
+-            exit 1
+-        fi
+-        echo "ggml patches: applied ${name}"
+-        applied=$((applied + 1))
+-        continue
+-    fi
+-
+-    # Neither forward-applicable nor already-applied: bail with diagnostics.
+-    echo "error: cannot apply ${name}" >&2
+-    echo "       'git apply --check' output (forward):" >&2
+-    git apply --check "${patch}" 2>&1 | sed 's/^/         /' >&2 || true
+-    echo "       'git apply --check --reverse' output:" >&2
+-    git apply --check --reverse "${patch}" 2>&1 | sed 's/^/         /' >&2 || true
+-    echo "       submodule HEAD: $(git rev-parse HEAD)" >&2
+-    echo "       try: cd ${GGML_DIR} && git status" >&2
+-    exit 1
+-done
+-
+-echo "ggml patches: applied ${applied}, skipped ${skipped}"
 diff --git a/third_party/ggml-patches/0001-ggml-cpu-fold-broadcast-iterations-in-llamafile_sgem.patch b/third_party/ggml-patches/0001-ggml-cpu-fold-broadcast-iterations-in-llamafile_sgem.patch
 deleted file mode 100644
 index d45d46c..0000000
@@ -610,3 +720,119 @@ index 629058d..0000000
 -         } else {
 -             dst_ptr[i0] = 0.0f;
 -         }
+diff --git a/third_party/ggml-patches/0004-cuda-pad-grid-stride.patch b/third_party/ggml-patches/0004-cuda-pad-grid-stride.patch
+deleted file mode 100644
+index 260fdd0..0000000
+--- a/third_party/ggml-patches/0004-cuda-pad-grid-stride.patch
++++ /dev/null
+@@ -1,110 +0,0 @@
+-diff --git a/src/ggml-cuda/pad.cu b/src/ggml-cuda/pad.cu
+-index 31cd00f7..2aab7a82 100644
+---- a/src/ggml-cuda/pad.cu
+-+++ b/src/ggml-cuda/pad.cu
+-@@ -16,48 +16,56 @@ static __global__ void pad_f32(const float * src, size_t s00, size_t s01, size_t
+-     // blockIdx.y: i1
+-     // blockIDx.x: i0 / CUDA_PAD_BLOCK_SIZE
+-     // gridDim.y:  ne1
+--    int i0 = threadIdx.x + blockIdx.x * blockDim.x;
+--    int i1 = blockIdx.y;
+--    int i2 = blockIdx.z % ne2;
+--    int i3 = blockIdx.z / ne2;
+--
+--    if (i0 >= ne0 || i1 >= ne1 || i2 >= ne2 || i3 >= ne3) {
+-+    const int i0 = threadIdx.x + blockIdx.x * blockDim.x;
+-+    if (i0 >= ne0) {
+-         return;
+-     }
+- 
+--    const int64_t dst_idx = i3 * (ne0 * ne1 * ne2) + i2 * (ne0 * ne1) + i1 * ne0 + i0;
+--
+--    if (!circular) {
+--        if ((i0 >= lp0 && i0 < ne0 - rp0) && (i1 >= lp1 && i1 < ne1 - rp1) && (i2 >= lp2 && i2 < ne2 - rp2) &&
+--            (i3 >= lp3 && i3 < ne3 - rp3)) {
+--            const int64_t i00  = i0 - lp0;
+--            const int64_t i01  = i1 - lp1;
+--            const int64_t i02  = i2 - lp2;
+--            const int64_t i03  = i3 - lp3;
+--
+--            const int64_t src_idx = i03 * s03 + i02 * s02 + i01 * s01 + i00 * s00;
+--
+--            dst[dst_idx] = src[src_idx];
+--        } else {
+--            dst[dst_idx] = 0.0f;
+-+    // Grid-stride over ne1 (gridDim.y) and the packed ne2*ne3 (gridDim.z) so this
+-+    // kernel handles dimensions larger than CUDA's 65535 cap on gridDim.y/z. When
+-+    // ne1 <= 65535 and ne2*ne3 <= 65535 (the common case) gridDim.y == ne1 and
+-+    // gridDim.z == ne2*ne3, so each loop runs exactly once and the work is
+-+    // identical to the unstrided version (no perf impact).
+-+    for (int i1 = blockIdx.y; i1 < ne1; i1 += gridDim.y) {
+-+        for (int iz = blockIdx.z; iz < ne2 * ne3; iz += gridDim.z) {
+-+            const int i2 = iz % ne2;
+-+            const int i3 = iz / ne2;
+-+
+-+            const int64_t dst_idx = i3 * (ne0 * ne1 * ne2) + i2 * (ne0 * ne1) + i1 * ne0 + i0;
+-+
+-+            if (!circular) {
+-+                if ((i0 >= lp0 && i0 < ne0 - rp0) && (i1 >= lp1 && i1 < ne1 - rp1) && (i2 >= lp2 && i2 < ne2 - rp2) &&
+-+                    (i3 >= lp3 && i3 < ne3 - rp3)) {
+-+                    const int64_t i00  = i0 - lp0;
+-+                    const int64_t i01  = i1 - lp1;
+-+                    const int64_t i02  = i2 - lp2;
+-+                    const int64_t i03  = i3 - lp3;
+-+
+-+                    const int64_t src_idx = i03 * s03 + i02 * s02 + i01 * s01 + i00 * s00;
+-+
+-+                    dst[dst_idx] = src[src_idx];
+-+                } else {
+-+                    dst[dst_idx] = 0.0f;
+-+                }
+-+            }
+-+            // circular means on a torus, so x and y wrap around
+-+            else {
+-+                const int64_t ne00 = ne0 - lp0 - rp0;
+-+                const int64_t ne01 = ne1 - lp1 - rp1;
+-+                const int64_t ne02 = ne2 - lp2 - rp2;
+-+                const int64_t ne03 = ne3 - lp3 - rp3;
+-+
+-+                const int64_t i00 = wrap_around(i0 - lp0, ne00);
+-+                const int64_t i01 = wrap_around(i1 - lp1, ne01);
+-+                const int64_t i02 = wrap_around(i2 - lp2, ne02);
+-+                const int64_t i03 = wrap_around(i3 - lp3, ne03);
+-+
+-+                const int64_t src_idx = i03 * s03 + i02 * s02 + i01 * s01 + i00 * s00;
+-+
+-+                dst[dst_idx] = src[src_idx];
+-+            }
+-         }
+-     }
+--    // circular means on a torus, so x and y wrap around
+--    else {
+--        const int64_t ne00 = ne0 - lp0 - rp0;
+--        const int64_t ne01 = ne1 - lp1 - rp1;
+--        const int64_t ne02 = ne2 - lp2 - rp2;
+--        const int64_t ne03 = ne3 - lp3 - rp3;
+--
+--        const int64_t i00 = wrap_around(i0 - lp0, ne00);
+--        const int64_t i01 = wrap_around(i1 - lp1, ne01);
+--        const int64_t i02 = wrap_around(i2 - lp2, ne02);
+--        const int64_t i03 = wrap_around(i3 - lp3, ne03);
+--
+--        const int64_t src_idx = i03 * s03 + i02 * s02 + i01 * s01 + i00 * s00;
+--
+--        dst[dst_idx] = src[src_idx];
+--    }
+- }
+- 
+- 
+-@@ -67,7 +75,10 @@ static void pad_f32_cuda(const float * src, size_t s00, size_t s01, size_t s02,
+-     const int ne0, const int ne1, const int ne2, const int ne3,
+-     const bool circular, cudaStream_t stream) {
+-     int  num_blocks = (ne0 + CUDA_PAD_BLOCK_SIZE - 1) / CUDA_PAD_BLOCK_SIZE;
+--    dim3 gridDim(num_blocks, ne1, ne2 * ne3);
+-+    // gridDim.y/z are capped at 65535 by CUDA; the kernel grid-strides past that.
+-+    const int gy = ne1 > 65535 ? 65535 : ne1;
+-+    const int gz = (ne2 * ne3) > 65535 ? 65535 : (ne2 * ne3);
+-+    dim3 gridDim(num_blocks, gy, gz);
+-     pad_f32<<<gridDim, CUDA_PAD_BLOCK_SIZE, 0, stream>>>(src, s00, s01, s02, s03, dst,
+-                                                          lp0, rp0, lp1, rp1, lp2, rp2, lp3, rp3,
+-                                                          ne0, ne1, ne2, ne3, circular);

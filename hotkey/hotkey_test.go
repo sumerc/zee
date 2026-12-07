@@ -2,6 +2,7 @@ package hotkey
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -110,5 +111,24 @@ func TestWaitStopToggleEndedElsewhere(t *testing.T) {
 	hk.SimKeydown()
 	if len(hk.Keydown()) != 1 {
 		t.Fatal("the next press was consumed by the finished recording")
+	}
+}
+
+// TestPresets: the default is first, and every preset is a distinct
+// modifier+Space chord.
+func TestPresets(t *testing.T) {
+	ps := Presets()
+	if !ps[0].Equal(DefaultCombo()) {
+		t.Errorf("first preset %s, want the default %s", ps[0].Label, DefaultCombo().Label)
+	}
+	for i, p := range ps {
+		if len(p.Mods) == 0 || p.Key != DefaultCombo().Key || !strings.HasSuffix(p.Label, "Space") {
+			t.Errorf("preset %+v is not a modifier+Space chord", p)
+		}
+		for _, q := range ps[:i] {
+			if p.Equal(q) {
+				t.Errorf("%s is listed twice", p.Label)
+			}
+		}
 	}
 }

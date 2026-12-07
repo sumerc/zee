@@ -6,8 +6,11 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/text/language"
 )
 
 type NetworkMetrics struct {
@@ -49,6 +52,7 @@ type Segment struct {
 
 type Result struct {
 	Text         string
+	Lang         string // the language the provider detected, in its own form; "" if none
 	Metrics      *NetworkMetrics
 	RateLimit    string
 	Confidence   float64
@@ -127,6 +131,31 @@ func plainLangsFromCodes(codes []string) []Language {
 	return langs
 }
 
+// langCode normalizes a language as a provider reports it — an ISO 639-1 or
+// 639-3 code ("tr", "tur") or an English name ("Turkish") — to ISO 639-1.
+// It is "" when s is empty or not a language zee lists.
+func langCode(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if b, err := language.ParseBase(s); err == nil {
+		if code := b.String(); langLabels[code] != "" {
+			return code
+		}
+	}
+	for code, name := range langLabels {
+		if strings.EqualFold(name, s) {
+			return code
+		}
+	}
+	return ""
+}
+
+// LanguageName is the English name of an ISO 639-1 code ("tr" → "Turkish"),
+// or "" when the code is unknown.
+func LanguageName(code string) string { return langLabels[code] }
+
 // AllLanguages returns every known language (Auto-detect first, then the rest
 // sorted alphabetically). The tray uses this as the fixed universe of language
 // menu items; SetLanguages then shows only the active model's subset.
@@ -190,6 +219,7 @@ type ProviderInfo struct {
 	Label        string
 	Models       []ModelInfo
 	Local        bool               // on-device engine: keyless, models on disk
+	Hints        bool               // its models get hints.txt's vocabulary
 	DefaultModel string             // the model a fresh instance loads (local only)
 	Available    func() bool        // at least one model usable right now
 	New          func() Transcriber // keyless: closes over the key / model dir
@@ -210,12 +240,13 @@ func SetKeySource(fn func(provider string) string) { keySource = fn }
 // cloudProvider builds a key-gated ProviderInfo. Availability is "key present";
 // every model shares that status and nothing is downloadable. The key is
 // resolved by provider name through the injected keySource.
-func cloudProvider(name, label string, models []ModelInfo, mk func(string) Transcriber) ProviderInfo {
+func cloudProvider(name, label string, models []ModelInfo, hints bool, mk func(string) Transcriber) ProviderInfo {
 	hasKey := func() bool { return keySource(name) != "" }
 	return ProviderInfo{
 		Name:      name,
 		Label:     label,
 		Models:    models,
+		Hints:     hints,
 		Available: hasKey,
 		New:       func() Transcriber { return mk(keySource(name)) },
 		Status:    func(string) ModelStatus { return ModelStatus{Ready: hasKey()} },
@@ -230,11 +261,11 @@ func Providers() []ProviderInfo {
 		// the startup default, with Whisper the multilingual option next to it.
 		parakeetProvider(),
 		whisperProvider(),
-		cloudProvider("deepgram", "Deepgram", DeepgramModels, func(k string) Transcriber { return NewDeepgram(k) }),
-		cloudProvider("openai", "OpenAI", OpenAIModels, func(k string) Transcriber { return NewOpenAI(k) }),
-		cloudProvider("groq", "Groq", GroqModels, func(k string) Transcriber { return NewGroq(k) }),
-		cloudProvider("mistral", "Mistral", MistralModels, func(k string) Transcriber { return NewMistral(k) }),
-		cloudProvider("elevenlabs", "ElevenLabs", ElevenLabsModels, func(k string) Transcriber { return NewElevenLabs(k) }),
+		cloudProvider("deepgram", "Deepgram", DeepgramModels, true, func(k string) Transcriber { return NewDeepgram(k) }),
+		cloudProvider("openai", "OpenAI", OpenAIModels, true, func(k string) Transcriber { return NewOpenAI(k) }),
+		cloudProvider("groq", "Groq", GroqModels, false, func(k string) Transcriber { return NewGroq(k) }), // whisper: no hints, see Groq.Transcribe
+		cloudProvider("mistral", "Mistral", MistralModels, true, func(k string) Transcriber { return NewMistral(k) }),
+		cloudProvider("elevenlabs", "ElevenLabs", ElevenLabsModels, true, func(k string) Transcriber { return NewElevenLabs(k) }),
 	}
 }
 

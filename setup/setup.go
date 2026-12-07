@@ -28,6 +28,7 @@ import (
 	"zee/hotkey"
 	"zee/localmodel"
 	"zee/permissions"
+	"zee/posttranscribe"
 	"zee/transcriber"
 
 	"golang.org/x/term"
@@ -82,10 +83,10 @@ func colorEnabled() bool {
 	return os.Getenv("NO_COLOR") == "" && term.IsTerminal(int(os.Stdout.Fd()))
 }
 
-// step prints a bold "Step n/4 · title" header so the user always knows where
+// step prints a bold "Step n/5 · title" header so the user always knows where
 // they are in the wizard.
 func step(n int, title string) {
-	fmt.Printf("\n%s\n", bold(fmt.Sprintf("Step %d/4 · %s", n, title)))
+	fmt.Printf("\n%s\n", bold(fmt.Sprintf("Step %d/5 · %s", n, title)))
 }
 
 // results collects what each step actually proved, for the final summary.
@@ -130,8 +131,12 @@ func begin(cmd string) (code int, done bool) {
 	signal.Notify(sig, os.Interrupt)
 	go func() { <-sig; exitInterrupted() }()
 	transcriber.SetKeySource(config.APIKey)
+	// A config.json that does not load must stop the wizard: config skips
+	// every save while defaults stand in for it, so each step would say
+	// "saved" and save nothing.
 	if err := config.Load(); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not load settings: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Cannot read %s: %v\nFix the file (or move it away to start fresh), then re-run `%s`.\n", config.SettingsPath(), err, cmd)
+		return 1, true
 	}
 	printBanner()
 	return 0, false
@@ -144,8 +149,8 @@ func Run() int {
 		return code
 	}
 	fmt.Println()
-	fmt.Println(bold("Everything here can be changed later: re-run `zee setup`, or edit"))
-	fmt.Println(bold("config.json from the tray (Settings → Edit Settings…) — edits apply live."))
+	fmt.Println(bold("Everything here can be changed later: re-run `zee setup`, or open"))
+	fmt.Println(bold("Settings… from the menu bar."))
 	fmt.Println(dim("Ctrl+C anytime — progress is saved."))
 
 	var r results
@@ -153,6 +158,7 @@ func Run() int {
 	stepHotkey(&r)
 	stepAutoPaste(&r)
 	stepProviders(&r)
+	stepPostTranscribe()
 	code := summary(r)
 
 	if launchInstalledApp() {
@@ -566,7 +572,7 @@ func stepAutoPaste(r *results) {
 	r.autoPaste = askYesNo("Will you use auto-paste? (types each transcription into the focused app)", config.Get().AutoPaste)
 	if !r.autoPaste {
 		r.axGranted = permissions.HasAccessibility()
-		fmt.Println("  Enable it later any time from the tray → Settings → Auto-paste.")
+		fmt.Println("  Enable it later any time in Settings… → General → Auto-paste.")
 		config.Update(func(s *config.Settings) { s.AutoPaste = false })
 		return
 	}
@@ -576,7 +582,7 @@ func stepAutoPaste(r *results) {
 		config.Update(func(s *config.Settings) { s.AutoPaste = true })
 		return
 	}
-	fmt.Println("  Auto-paste disabled; grant Accessibility and re-enable it from the tray.")
+	fmt.Println("  Auto-paste disabled; grant Accessibility and re-enable it in Settings… → General.")
 	r.autoPaste = false
 	config.Update(func(s *config.Settings) { s.AutoPaste = false })
 }
@@ -613,11 +619,81 @@ func ensureAccessibility(reason string) bool {
 
 // --- Providers (configure any number, live-test each, pick the active one) ---
 
+// --- Post-transcribe (optional, local) ---
+
+// stepPostTranscribe offers the local post-transcribe model. install.sh does
+// not fetch it (it is large), so this and the settings window's
+// Post-processing tab are where a user opts in. Yes downloads it and turns the clean profile on, run
+// on this Mac.
+func stepPostTranscribe() {
+	step(5, "Post-transcribe (optional)")
+	// Already on (any profile, any model, Auto): leave it as the user set it,
+	// only fetching its local model if that is missing (a new model version).
+	if pt := config.Get().PostTranscribe; pt.Active != "" {
+		if size, missing := posttranscribe.Missing(pt); missing &&
+			!(askYesNo(fmt.Sprintf("  Post-transcribe is on, but its model is not downloaded. Download it (%s)?", size), true) && downloadPostModel(pt)) {
+			fmt.Printf("  post-transcribe on: %s, but its model is not downloaded — the raw text is pasted until you download it (tray: Settings → Post-Transcribe → Model)\n", pt.Active)
+			return
+		}
+		fmt.Printf("  %s post-transcribe on: %s (Settings → Post-Transcribe in the tray)\n", tick(), pt.Active)
+		return
+	}
+	if !posttranscribe.LocalAvailable() {
+		fmt.Println("  The local model needs a Mac with Apple Silicon — skipped.")
+		return
+	}
+	// A cloud model name does not run locally: local takes its default model.
+	local := config.Get().PostTranscribe
+	local.Provider, local.Model = posttranscribe.ProviderLocal, ""
+	size, missing := posttranscribe.Missing(local)
+	if !missing && posttranscribe.Provider(config.Get().PostTranscribe) == posttranscribe.ProviderLocal {
+		fmt.Println("  " + tick() + " local model ready (Settings… → Post-processing)")
+		return
+	}
+	fmt.Println("  Clean up each transcript on this Mac before it is pasted: misheard words,")
+	fmt.Println("  grammar and filler. Off by default; turn it off any time in Settings… → Post-processing.")
+	q := "  Turn it on?"
+	if missing {
+		q = fmt.Sprintf("  Download the model (%s) and turn it on?", size)
+	}
+	if !askYesNo(q, false) {
+		fmt.Println("  Skipped — turn it on later in Settings… → Post-processing.")
+		return
+	}
+	if missing && !downloadPostModel(local) {
+		return
+	}
+	config.Update(func(s *config.Settings) {
+		s.PostTranscribe.Provider, s.PostTranscribe.Model = posttranscribe.ProviderLocal, ""
+		s.PostTranscribe.Active = "clean"
+	})
+	fmt.Println("  " + tick() + " post-transcribe on: clean, on this Mac")
+}
+
+// downloadPostModel downloads the local model pt runs on, with its progress;
+// false (and the reason printed) when it fails.
+func downloadPostModel(pt config.PostTranscribe) bool {
+	fmt.Print("  Downloading")
+	last := -1
+	err := posttranscribe.Download(pt, func(f float64) {
+		if pct := int(f * 100); pct/10 != last/10 {
+			last = pct
+			fmt.Printf(" %d%%", pct)
+		}
+	})
+	fmt.Println()
+	if err != nil {
+		fmt.Printf("  Download failed: %v (re-run `zee setup` to retry)\n", err)
+		return false
+	}
+	return true
+}
+
 func stepProviders(r *results) {
 	step(4, "Transcription providers")
 	fmt.Println("  Configure as many as you like — each key is tested with real audio and")
-	fmt.Println("  stored in credentials.json. Change a key later from the tray:")
-	fmt.Println("  Settings → Edit Credentials… (re-run `zee setup` to add a tested provider).")
+	fmt.Println("  stored in credentials.json. Change a key later in Settings… → API keys")
+	fmt.Println("  (re-run `zee setup` to add a tested provider).")
 	providers := transcriber.Providers()
 	// tested marks providers proven with real audio this run: the tick in the
 	// menu means "verified", not merely "configured". The local engine used in
@@ -682,9 +758,9 @@ func stepProviders(r *results) {
 		}
 	}
 	// No "pick the active one" question: local is the default engine
-	// (Providers() puts it first) and the tray switches providers any time.
+	// (Providers() puts it first) and the settings window switches providers any time.
 	if ok, label := providerReady(); ok {
-		fmt.Printf("  Active provider: %s — switch any time from the tray menu.\n", label)
+		fmt.Printf("  Active provider: %s — switch any time in Settings… → Transcribe.\n", label)
 	} else {
 		fmt.Println("  No provider configured — Zee can't transcribe until one is (re-run `zee setup`).")
 	}
@@ -801,8 +877,7 @@ func summary(r results) int {
 	provOK, detail := providerReady()
 	report("provider", provOK, detail)
 
-	fmt.Println("\nChange any of this later: re-run `zee setup`, or tray → Settings →")
-	fmt.Println("Edit Settings… (config.json edits apply live) / Edit Credentials… (API keys).")
+	fmt.Println("\nChange any of this later: re-run `zee setup`, or open Settings… from the menu bar.")
 
 	// Mic is the only hard requirement; the rest are warnings.
 	if !r.micGranted {

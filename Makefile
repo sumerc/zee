@@ -1,4 +1,4 @@
-.PHONY: build build-linux-amd64 build-linux-arm64 test test-integration benchmark bench-local bench-save clean bump-version release icns app parakeet-lib whisper-lib download-models manifest model-release
+.PHONY: build build-linux-amd64 build-linux-arm64 test test-integration benchmark bench-local bench-save clean bump-version release icns app parakeet-lib whisper-lib llama-lib download-models manifest model-release
 
 # --match 'v*' keeps model-release tags (models-vN) out of the app version.
 VERSION ?= $(shell git describe --tags --match 'v*' --always --dirty 2>/dev/null || echo "dev")
@@ -9,8 +9,8 @@ VERSION ?= $(shell git describe --tags --match 'v*' --always --dirty 2>/dev/null
 MACOS_MIN     := 11.0
 PARAKEET_DIR  := third_party/parakeet.cpp
 PARAKEET_LIB  := $(PARAKEET_DIR)/build-release/libparakeet.a
-# Whisper links the SAME ggml parakeet builds (one ggml in the process, and it is
-# the patched one — see whisper-lib). GGML_PREFIX is where parakeet's build is
+# Whisper links the SAME ggml parakeet builds (one ggml in the process: upstream
+# GGML_BASE, no patches — see whisper-lib). GGML_PREFIX is where parakeet's build is
 # installed so whisper's find_package(ggml) can resolve it; nothing leaves the
 # repo, it is a plain copy into the gitignored build dir.
 GGML_PREFIX   := $(CURDIR)/$(PARAKEET_DIR)/build-release/ggml-prefix
@@ -18,13 +18,18 @@ GGML_PREFIX   := $(CURDIR)/$(PARAKEET_DIR)/build-release/ggml-prefix
 # links that same build (two ggml copies cannot be statically linked together).
 # zee pins it here instead of taking parakeet.cpp's own pin, so a ggml bump does
 # not wait for a parakeet.cpp release. parakeet-lib moves the nested checkout to
-# this commit before configuring. v0.26.0: ~9% faster whisper on M5 (tensor-core
-# flash attention, few-row MMA mat-mul).
+# this commit before configuring. It is tag v1.0.0, the ggml that whisper.cpp
+# v1.9.6 (WHISPER_BASE) vendors.
 GGML_DIR      := third_party/parakeet.cpp/third_party/ggml
-GGML_BASE     := d7cb574130e6f01ad25b3289685489200febcd74
+GGML_BASE     := 417a024b4fb6bc3116d41af7c067166a039bdf12
 # In-tree patches to parakeet.cpp, applied as one set like the whisper ones.
 PARAKEET_PATCHES := patches/parakeet.cpp
-WHISPER_DIR   := third_party/whisper.cpp
+# The parakeet.cpp commit zee builds. It must equal the superproject's gitlink
+# for the submodule: parakeet-lib stops on a mismatch, so a submodule bump also
+# moves this line. It is here, not only in the gitlink, so the cgo cache key
+# below and TestCgoPins read every pin from this file.
+PARAKEET_BASE := 01abde80dd018570f7590bf59fcb46a495e8c0c2
+WHISPER_DIR  := third_party/whisper.cpp
 WHISPER_LIB   := $(WHISPER_DIR)/build-release/src/libwhisper.a
 # In-tree patches applied to the pinned whisper.cpp checkout before it builds.
 # whisper-lib treats them as one set: if the set is not fully applied (a
@@ -37,14 +42,36 @@ WHISPER_PATCHES := patches/whisper.cpp
 # a restructured encode path and be quietly wrong — a correct-but-slow build that
 # no test can distinguish from a fast one. Bumping the submodule therefore has to
 # stop the build until a human re-validates and moves this pin.
-WHISPER_BASE  := f049fff95a089aa9969deb009cdd4892b3e74916
+WHISPER_BASE  := 96ec4d9823e9d0211944172da35f9f29134af990
+# llama.cpp runs the local post-transcribe model and links the same ggml too
+# (-DLLAMA_USE_SYSTEM_GGML=ON). Its pin must be a llama.cpp commit whose
+# vendored ggml has the same version as GGML_BASE, or libllama compiles against
+# a ggml API that is not the one it links. Move LLAMA_BASE together with
+# GGML_BASE. A version match is not enough: llama.cpp changes its ggml/ between
+# ggml version bumps, so later commits with the same version can call ggml API
+# that GGML_BASE does not have. This pin is tag v1.0.0, whose ggml/ is identical
+# to GGML_BASE.
+LLAMA_DIR     := third_party/llama.cpp
+LLAMA_BASE    := b1b770d90d94cad9e9ea5b993bdbc383a522fb28
 HOST          := $(shell go env GOOS)/$(shell go env GOARCH)
+# go's build cache does not see the engines' C headers ("go help cache"), so
+# after a pin or patch move it would link cgo objects compiled against the old
+# headers. ZEE_PINS puts every pin and a hash of the patch sets into
+# CGO_CFLAGS, which is part of the cache key, so every go command this
+# Makefile runs recompiles the cgo packages when one moves. The ZEE_*_BASE
+# define in each cgo wrapper does the same for a plain go build/test/run
+# (TestCgoPins keeps those equal to the pins here).
 ifeq ($(HOST),darwin/arm64)
-CGO_ENV := MACOSX_DEPLOYMENT_TARGET=$(MACOS_MIN) CGO_CFLAGS=-mmacosx-version-min=$(MACOS_MIN) CGO_LDFLAGS=-mmacosx-version-min=$(MACOS_MIN)
+ZEE_PATCHES := $(shell cat $(WHISPER_PATCHES)/*.patch $(PARAKEET_PATCHES)/*.patch | shasum | cut -c1-12)
+ZEE_PINS    := $(GGML_BASE)-$(WHISPER_BASE)-$(LLAMA_BASE)-$(PARAKEET_BASE)-$(ZEE_PATCHES)
+CGO_ENV := MACOSX_DEPLOYMENT_TARGET=$(MACOS_MIN) CGO_CFLAGS='-mmacosx-version-min=$(MACOS_MIN) -DZEE_PINS=$(ZEE_PINS)' CGO_LDFLAGS=-mmacosx-version-min=$(MACOS_MIN)
 endif
 
-build: whisper-lib download-models
+# zee-settings is the settings window the tray's Settings… opens; zee looks
+# for it next to its own binary.
+build: whisper-lib llama-lib download-models
 	$(CGO_ENV) go build -ldflags="-X main.version=$(VERSION)" -o zee
+	$(CGO_ENV) go build -tags production -ldflags="-X main.version=$(VERSION)" -o zee-settings ./cmd/zee-settings
 
 # The dev model folder `localmodels download` writes to (cmd/localmodels keeps
 # the same layout). Test binaries run from a temp dir, so their default lookup
@@ -66,15 +93,41 @@ manifest:
 	go run ./cmd/localmodels manifest > localmodel/manifest.txt
 	@echo "==> localmodel/manifest.txt regenerated — commit it"
 
-# Configure once (submodule init + cmake, which auto-applies the in-tree ggml
-# patches), then always `cmake --build` so source changes recompile incrementally
-# and relink — a no-op when nothing changed. After a submodule bump, delete
-# build-release to force a reconfigure (re-applies the patch to the new ggml).
+# ggml_tree_check,<dir>,<commit>: fail unless the ggml/ that <dir> vendors at
+# <commit> has the same src/ and include/ trees as GGML_BASE. whisper.cpp and
+# llama.cpp compile against GGML_BASE's headers and link its archives, so a
+# vendored ggml that differs means they were written for another ggml API (a
+# matching version number is not enough: llama.cpp changes its ggml/ between
+# version bumps).
+ggml_tree_check = for d in src include; do \
+	  if [ "$$(git -C $(1) rev-parse $(2):ggml/$$d 2>/dev/null)" != "$$(git -C $(GGML_DIR) rev-parse $(GGML_BASE):$$d)" ]; then \
+	    echo "ERROR: $(1) at $(2) vendors a ggml/$$d that differs from GGML_BASE ($(GGML_BASE))."; \
+	    echo "       Pin a commit whose ggml/ is identical to GGML_BASE."; \
+	    exit 1; \
+	  fi; \
+	done
+
+# Configure once (submodule init + cmake), then always `cmake --build` so source
+# changes recompile incrementally and relink — a no-op when nothing changed.
+# ggml is upstream GGML_BASE with no patches: PARAKEET_PATCHES removes
+# parakeet.cpp's own ggml patching. After a submodule bump, delete build-release
+# to force a reconfigure.
 parakeet-lib:
 	@if [ "$(HOST)" != "darwin/arm64" ]; then exit 0; fi; \
 	if [ ! -f $(PARAKEET_DIR)/CMakeLists.txt ]; then \
 	  echo "==> initializing parakeet.cpp submodule (first checkout)"; \
 	  git submodule update --init --recursive $(PARAKEET_DIR); \
+	fi; \
+	link=$$(git rev-parse :$(PARAKEET_DIR) 2>/dev/null); \
+	if [ -n "$$link" ] && [ "$$link" != "$(PARAKEET_BASE)" ]; then \
+	  echo "ERROR: the parakeet.cpp submodule is pinned at $$link, but PARAKEET_BASE is $(PARAKEET_BASE)."; \
+	  echo "       Move them together: set PARAKEET_BASE in the Makefile to the submodule's commit."; \
+	  exit 1; \
+	fi; \
+	if [ "$$(git -C $(PARAKEET_DIR) rev-parse HEAD)" != "$(PARAKEET_BASE)" ]; then \
+	  echo "ERROR: parakeet.cpp is at $$(git -C $(PARAKEET_DIR) rev-parse HEAD), but zee pins $(PARAKEET_BASE)."; \
+	  echo "       Run: git submodule update --recursive $(PARAKEET_DIR)"; \
+	  exit 1; \
 	fi; \
 	if [ ! -e $(GGML_DIR)/.git ]; then \
 	  echo "ERROR: $(GGML_DIR) is not a checkout (submodule init failed?)"; exit 1; \
@@ -84,7 +137,7 @@ parakeet-lib:
 	  git -C $(GGML_DIR) cat-file -e $(GGML_BASE)^{commit} 2>/dev/null || \
 	    git -C $(GGML_DIR) fetch --depth 1 origin $(GGML_BASE) || exit 1; \
 	  git -C $(GGML_DIR) checkout -f -q $(GGML_BASE) || exit 1; \
-	  rm -rf $(PARAKEET_DIR)/build-release $(WHISPER_DIR)/build-release; \
+	  rm -rf $(PARAKEET_DIR)/build-release $(WHISPER_DIR)/build-release $(LLAMA_DIR)/build-release; \
 	fi; \
 	pats=$$(ls $(CURDIR)/$(PARAKEET_PATCHES)/*.patch 2>/dev/null); \
 	if [ -n "$$pats" ]; then \
@@ -100,8 +153,9 @@ parakeet-lib:
 	if [ ! -d $(PARAKEET_DIR)/build-release ]; then \
 	  echo "==> configuring parakeet.cpp (one-time)"; \
 	  cmake -S $(PARAKEET_DIR) -B $(PARAKEET_DIR)/build-release \
-	    -DBUILD_SHARED_LIBS=OFF -DPARAKEET_SHARED=OFF -DPARAKEET_BUILD_CLI=OFF \
-	    -DPARAKEET_GGML_METAL=ON -DGGML_NATIVE=OFF \
+	    -DBUILD_SHARED_LIBS=OFF -DPARAKEET_SHARED=OFF -DPARAKEET_BUILD_CLI=OFF -DPARAKEET_BUILD_SERVER=OFF \
+	    -DPARAKEET_WITH_CED=OFF -DPARAKEET_WITH_VOICEDETECT=OFF \
+	    -DPARAKEET_GGML_METAL=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF \
 	    -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN) \
 	    -DCMAKE_INSTALL_PREFIX=$(GGML_PREFIX) \
 	    -DCMAKE_C_FLAGS="-mcpu=apple-m1" -DCMAKE_CXX_FLAGS="-mcpu=apple-m1"; \
@@ -111,9 +165,9 @@ parakeet-lib:
 
 # Build libwhisper.a against the ggml parakeet just installed, instead of the
 # copy whisper vendors. Two copies would mean duplicate ggml symbols at the cgo
-# link AND — worse — whisper compiling against unpatched headers while linking
-# parakeet's patched archives, which is silent memory corruption rather than an
-# error. -DWHISPER_USE_SYSTEM_GGML=ON + the prefix is what prevents both.
+# link AND — worse — whisper compiling against its own vendored headers while
+# linking parakeet's archives, which is silent memory corruption rather than an
+# error if the two ggml trees differ. -DWHISPER_USE_SYSTEM_GGML=ON + the prefix is what prevents both.
 whisper-lib: parakeet-lib
 	@if [ "$(HOST)" != "darwin/arm64" ]; then exit 0; fi; \
 	if [ ! -f $(WHISPER_DIR)/CMakeLists.txt ]; then \
@@ -137,6 +191,7 @@ whisper-lib: parakeet-lib
 	  echo "  then regenerate the patch and set WHISPER_BASE to $$head here."; \
 	  exit 1; \
 	fi; \
+	$(call ggml_tree_check,$(WHISPER_DIR),$(WHISPER_BASE)); \
 	pats=$$(ls $(CURDIR)/$(WHISPER_PATCHES)/*.patch 2>/dev/null); \
 	if [ -n "$$pats" ]; then \
 	  rpats=$$(ls -r $(CURDIR)/$(WHISPER_PATCHES)/*.patch); \
@@ -159,13 +214,44 @@ whisper-lib: parakeet-lib
 	fi && \
 	cmake --build $(WHISPER_DIR)/build-release -j
 
+# Build libllama.a against the ggml parakeet installed, like whisper-lib: one
+# ggml in the process. Only the llama library is built (no tools, server or
+# network code).
+llama-lib: parakeet-lib
+	@if [ "$(HOST)" != "darwin/arm64" ]; then exit 0; fi; \
+	if [ ! -f $(LLAMA_DIR)/CMakeLists.txt ]; then \
+	  echo "==> initializing llama.cpp submodule (first checkout)"; \
+	  git submodule update --init $(LLAMA_DIR); \
+	fi; \
+	head=$$(git -C $(LLAMA_DIR) rev-parse HEAD); \
+	if [ "$$head" != "$(LLAMA_BASE)" ]; then \
+	  echo "ERROR: llama.cpp is at $$head, not $(LLAMA_BASE)."; \
+	  echo "       Its ggml must match GGML_BASE: move LLAMA_BASE only to a llama.cpp"; \
+	  echo "       commit whose ggml/ tree is identical to GGML_BASE, then delete"; \
+	  echo "       $(LLAMA_DIR)/build-release and rebuild."; \
+	  exit 1; \
+	fi; \
+	$(call ggml_tree_check,$(LLAMA_DIR),$(LLAMA_BASE)); \
+	if [ ! -d $(LLAMA_DIR)/build-release ]; then \
+	  echo "==> configuring llama.cpp (one-time)"; \
+	  cmake -S $(LLAMA_DIR) -B $(LLAMA_DIR)/build-release \
+	    -DLLAMA_USE_SYSTEM_GGML=ON -DCMAKE_PREFIX_PATH=$(GGML_PREFIX) \
+	    -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON \
+	    -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF \
+	    -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF \
+	    -DLLAMA_OPENSSL=OFF \
+	    -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN) \
+	    -DCMAKE_C_FLAGS="-mcpu=apple-m1" -DCMAKE_CXX_FLAGS="-mcpu=apple-m1"; \
+	fi && \
+	cmake --build $(LLAMA_DIR)/build-release --target llama -j
+
 build-linux-amd64:
 	GOOS=linux GOARCH=amd64 go build -ldflags="-X main.version=$(VERSION) -s -w" -o zee-linux-amd64
 
 build-linux-arm64:
 	GOOS=linux GOARCH=arm64 go build -ldflags="-X main.version=$(VERSION) -s -w" -o zee-linux-arm64
 
-test: whisper-lib
+test: whisper-lib llama-lib
 	$(CGO_ENV) go test -race -v ./...
 
 benchmark: build
@@ -217,7 +303,7 @@ bench-save: whisper-lib download-models
 		| grep -vE 'duplicate librar|Backend using device' >> "$(BENCH_FILE)"
 	@echo "appended a baseline block to $(BENCH_FILE)"
 
-test-integration: whisper-lib
+test-integration: whisper-lib llama-lib
 	@tmp=$$(mktemp -d) && \
 	$(CGO_ENV) go build -o "$$tmp/zee-test-bin" . && \
 	ZEE_TEST_BIN="$$tmp/zee-test-bin" $(CGO_ENV) go test -race -tags integration -v -timeout 600s -count=1 ./test/ ; \
@@ -230,7 +316,7 @@ app: build icns
 	packaging/mkdmg.sh zee $(VERSION) Zee-$(VERSION).dmg
 
 clean:
-	rm -f zee Zee-*.dmg
+	rm -f zee zee-settings Zee-*.dmg
 
 bump-version:
 	@branch=$$(git rev-parse --abbrev-ref HEAD); \

@@ -4,8 +4,8 @@
 // ggml model once and transcribes mono 16 kHz float32 PCM — no network. Unlike
 // parakeet it is multilingual and takes a language per call ("" = auto-detect).
 //
-// It links the SAME ggml archives parakeet builds (one ggml in the process, and
-// it is parakeet's patched one). `make whisper-lib` installs parakeet's ggml to
+// It links the SAME ggml archives parakeet builds (one ggml in the process:
+// upstream GGML_BASE, no patches). `make whisper-lib` installs parakeet's ggml to
 // a prefix and builds libwhisper.a against it; without that, whisper would
 // compile against its own vendored ggml headers while linking parakeet's
 // archives — silent struct-layout corruption rather than a link error.
@@ -14,6 +14,13 @@
 package whisper
 
 /*
+// The ZEE_*_BASE define only keys go's build cache to the pin: the cache does
+// not see changes to the C headers included here ("go help cache"), so after a
+// bump it would reuse objects compiled against the old headers. TestCgoPins
+// keeps it equal to the Makefile's pin. make also keys the cache to every pin
+// and to the patch sets (ZEE_PINS); outside make, a patches/whisper.cpp change
+// to whisper.h alone is not covered: build once with -a.
+#cgo CFLAGS: -DZEE_WHISPER_BASE=96ec4d9823e9d0211944172da35f9f29134af990
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/whisper.cpp/include
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/parakeet.cpp/build-release/ggml-prefix/include
 #cgo LDFLAGS: ${SRCDIR}/../../third_party/whisper.cpp/build-release/src/libwhisper.a
@@ -151,13 +158,14 @@ static char *zee_wsp_transcribe(struct whisper_context *ctx, const float *pcm,
     // window a fixed 30 s per decode and skips the retry-on-failed-decode path,
     // so whatever the model does not emit in a window is lost for good.
     p.translate        = false;   // transcribe in-language, never translate to English
-    p.language         = lang;    // "auto" => detect (one extra decode step; see audioCtxFor)
+    p.language         = lang;    // "auto" => detect (one extra decode step; patch 0001 reuses its encode)
     p.audio_ctx        = audio_ctx;  // 0 = full window; see audioCtxFor
 
     // No rolling context: each 30 s window decodes without the previous
     // window's text. no_context=true (the default) only clears context BETWEEN
     // whisper_full calls; inside one call whisper.cpp still feeds every window
-    // the text decoded so far (whisper.cpp:7111). Once a window decodes into a
+    // the text decoded so far (the "init prompt and kv cache" block of the
+    // decode loop in whisper_full_with_state). Once a window decodes into a
     // repeated sentence, that repetition becomes the next window's prompt and
     // the loop replaces the rest of a long dictation. The entropy guard
     // (entropy_thold) misses it because the timestamp tokens around each
@@ -167,7 +175,8 @@ static char *zee_wsp_transcribe(struct whisper_context *ctx, const float *pcm,
     // Vocabulary hints ride in as the initial prompt — the same string the
     // cloud providers send as `prompt`. (zee's provider currently never passes
     // any: the prompt flips the output language, see transcriber/whisper.go.) carry_initial_prompt keeps it pinned to
-    // the front of EVERY window's prompt (whisper.cpp:6946); without it the
+    // the front of EVERY window's prompt (the carry_initial_prompt branch of the
+    // "prepare prompt" block in whisper_full_with_state); without it the
     // hint lands in the rolling context and is diluted away after the first
     // 30 s, which for a two-minute dictation means most of the audio decodes
     // unbiased.
@@ -219,51 +228,22 @@ import (
 // sampleRate is the only rate whisper accepts.
 const sampleRate = 16000
 
-// audioCtxFor returns whisper's audio_ctx: 0 means "use the full 1500-frame
-// window", which is the only setting that transcribes correctly here.
+// audioCtxFor sizes whisper's encoder window (audio_ctx, 50 frames per second,
+// at most 1500 = 30 s) to a clip of n samples at 16 kHz: ceil(sec*50*1.3),
+// i.e. the clip plus 30% headroom, but never under 384 frames (7.7 s). A short
+// clip then encodes a fraction of the 30 s window instead of all of it.
 //
-// Sizing the window to the clip — min(1500, ceil(sec*50*1.3)) — is a large
-// short-clip win on paper (~85% off encode; upstream issue #1855 proposes the
-// same idea, never maintainer-validated). It is unusable here, and the
-// mechanism is now pinned by TestAudioCtxFaultMatrix:
+// The floor: a window much smaller than whisper was trained on garbles short
+// clips. test/data/short.wav (1.2 s, "Testing 1 2 3") reads "! of" at 81
+// frames, repeats "testing" up to 256, and is right from 384 on.
 //
-//	SHRINKING audio_ctx on a reused whisper_state garbles; growing is fine.
-//
-//	400 → 400 → 400, and clipA→clipB at one size    correct
-//	200 → 400 (grow)                                correct
-//	400 → 200 (shrink)                              garbage
-//	0/1500 (full) → 400 (shrink)                    garbage, and stays garbled
-//
-// Reproduced identically on pure upstream ggml v0.13.0 (acrepro.c in the POC
-// repo) — an upstream whisper.cpp/ggml bug, not one of parakeet's ggml patches.
-// Content and warm-up are red herrings: silence at a constant size is harmless;
-// our 1 s warm-up only triggered it because it ran at the full window, turning
-// every later sized call into a shrink.
-//
-// At ac=0 every pass uses the full grid, sizes never change, and the bug cannot
-// trigger. Re-run the fault matrix (ZEE_AC_DEBUG=1) before believing anything.
-//
-// Re-verified 2026-07-26 after no_timestamps was turned off: the matrix is
-// UNCHANGED (D/F/G/H/I/J/L garble, A/B/C/E/K pass). Different layer — that fix
-// is in the decoder loop, this fault is in the encoder state. Upstream has not
-// fixed it either: 154 commits since v1.9.1 (still the newest tag), none
-// touching exp_n_audio_ctx.
-//
-// This comment used to say auto-detect shrinks WITHIN one whisper_full call and
-// that this killed the lever outright. Measured 2026-07-31: wrong. The detect
-// encode reads whatever the PREVIOUS call left in exp_n_audio_ctx, so it only
-// shrinks from a cold state (0, which every read site expands to 1500). Primed
-// once at a small size, later auto calls at a LARGER size are grows and are
-// correct (matrix cases M/N).
-//
-// Superseded 2026-08-06 for the cold case: patches/whisper.cpp now assigns
-// exp_n_audio_ctx before the detect encode, so one call encodes at one size and
-// case H (cold, auto, sized) passes. Sizing on a REUSED state still garbles
-// (D/F/G/I/J/L unchanged), so the lever needs a fresh whisper_state per
-// utterance, which is cheap to create. Returning 0 stays a deliberate choice:
-// sizing is a further speedup but does not preserve the transcript
-// word-for-word.
-func audioCtxFor(int) int { return 0 }
+// Safe since whisper.cpp e4acdfdf (#4127, in v1.9.6): before it, flash
+// attention read the K/V buffers padded to a multiple of 256, so a window
+// smaller than the previous call's attended to stale data and garbled the
+// transcript. TestAudioCtxFaultMatrix (ZEE_AC_DEBUG=1) covers the shrink and
+// grow sequences. The quality and latency measurements are in zee-evals,
+// stt/design-notes.md (2026-12-07).
+func audioCtxFor(n int) int { return min(1500, max(384, (n*65+sampleRate-1)/sampleRate)) }
 
 // Available reports whether local Whisper transcription is compiled in.
 func Available() bool { return true }
