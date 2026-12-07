@@ -66,6 +66,19 @@ func TestRewriteCommandFails(t *testing.T) {
 	}
 }
 
+// TestRewriteCommandRunaway: a command that never stops writing is stopped
+// at the output limit, long before its timeout, and its output is not kept.
+func TestRewriteCommandRunaway(t *testing.T) {
+	start := time.Now()
+	c := commandConfig(t, []string{"yes"}, 30)
+	if _, err := Rewrite(c, "", "en", "x"); err == nil || !strings.Contains(err.Error(), "wrote more than") {
+		t.Errorf("err = %v, want the output limit", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("stopped after %s, want well before the 30 s timeout", d)
+	}
+}
+
 // TestCommandChoices: each command is offered under Command, and one whose
 // program is not found, or that is not in commands, is missing.
 func TestCommandChoices(t *testing.T) {

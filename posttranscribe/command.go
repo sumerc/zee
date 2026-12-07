@@ -82,6 +82,31 @@ func CommandMissing(c config.PostTranscribe) bool {
 	return err != nil
 }
 
+// maxCommandOutput bounds what a command may write on stdout or stderr. A
+// rewrite is about as long as the dictation, so more is a runaway program.
+const maxCommandOutput = 1 << 20
+
+// capped keeps the first max bytes written to it. When more arrive it drops
+// them and calls over, once.
+type capped struct {
+	buf  bytes.Buffer
+	max  int
+	over func()
+	hit  bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if room := c.max - c.buf.Len(); len(p) > room {
+		c.buf.Write(p[:room])
+		if !c.hit {
+			c.hit = true
+			c.over()
+		}
+		return len(p), nil
+	}
+	return c.buf.Write(p)
+}
+
 // completeCommand runs command name with system as its prompt and the
 // transcript on stdin, and returns its cleaned stdout. No shell runs: the
 // transcript never reaches argv.
@@ -104,18 +129,25 @@ func completeCommand(name string, cmd config.Command, system, text string) (stri
 	x.Dir = os.TempDir()
 	x.Env = append(os.Environ(), "PATH="+commandPath())
 	x.Stdin = strings.NewReader(userMessage(text))
-	var stderr bytes.Buffer
-	x.Stderr = &stderr
+	// Both streams are bounded, so a runaway program cannot fill zee's
+	// memory: past the limit on stdout the command is stopped.
+	stdout := &capped{max: maxCommandOutput, over: cancel}
+	stderr := &capped{max: maxCommandOutput, over: func() {}}
+	x.Stdout, x.Stderr = stdout, stderr
 	// A child the command started can hold stdout open after it is killed;
 	// stop waiting for it.
 	x.WaitDelay = time.Second
-	out, err := x.Output()
+	err = x.Run()
+	out := stdout.buf.Bytes()
+	if stdout.hit {
+		return "", fmt.Errorf("command %q wrote more than %d KiB, stopped", name, maxCommandOutput>>10)
+	}
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("command %q timed out after %s", name, limit)
 	}
 	if err != nil {
 		// Some CLIs print their error on stdout (claude -p does).
-		msg := []rune(cmp.Or(strings.TrimSpace(stderr.String()), strings.TrimSpace(string(out))))
+		msg := []rune(cmp.Or(strings.TrimSpace(stderr.buf.String()), strings.TrimSpace(string(out))))
 		if len(msg) > maxErrBody {
 			msg = append(msg[:maxErrBody], '…')
 		}

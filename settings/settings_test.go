@@ -148,7 +148,13 @@ func TestRecolor(t *testing.T) {
 // in one reply line comes back cut to maxTestText, at a character boundary,
 // so the reply still fits the window's 4 MiB line.
 func TestRunTestOutputBounded(t *testing.T) {
+	// Past the command's own output limit the command is stopped, and the
+	// error, not megabytes of text, goes back to the window.
 	line := "seq 1000000" // about 6.9 MB on stdout
+	if r := RunTest(config.PostTranscribe{}, "", Test{Active: "clean", Line: &line}); !strings.Contains(r.Error, "wrote more than") || r.Output != "" {
+		t.Fatalf("runaway test: error %q, %d bytes of output; want the output-limit error", r.Error, len(r.Output))
+	}
+	line = "seq 100000" // about 590 KB: under that limit, over the reply's
 	r := RunTest(config.PostTranscribe{}, "", Test{Active: "clean", Line: &line})
 	if r.Error != "" {
 		t.Fatalf("test: %s", r.Error)
