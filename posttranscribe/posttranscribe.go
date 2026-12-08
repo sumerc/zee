@@ -353,17 +353,32 @@ func client(provider string) (*transcriber.TracedClient, bool) {
 	return shared[url], true
 }
 
+// hasAutoApps reports whether at least one profile has an Applications rule
+// that Auto mode can match.
+func hasAutoApps(c config.PostTranscribe) bool {
+	for name, p := range c.Profiles {
+		if name != Auto && len(p.Applications) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // Warm prepares c's model ahead of the request; call it when recording starts
 // so the rewrite does not pay for it. For Groq it opens the TLS connection;
-// a local model is loaded, which blocks until it is resident. A command has
-// nothing to warm: it starts per rewrite.
+// a local model is loaded on first use, or page-touched via mincore() when
+// already resident so macOS-evicted GGUF pages fault back in while speaking.
+// A command has nothing to warm: it starts per rewrite.
 func Warm(c config.PostTranscribe) {
+	if c.Active == Auto && !hasAutoApps(c) {
+		return
+	}
 	m, isLocal, err := local(c)
 	if err != nil || Provider(c) == ProviderCommand {
 		return // Rewrite reports an error
 	}
 	if isLocal {
-		loadLocal(m) // an error comes back again from Rewrite
+		warmLocal(m)
 		return
 	}
 	if c, created := client(Provider(c)); !created {

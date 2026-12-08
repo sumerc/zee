@@ -31,7 +31,7 @@ func post(t *testing.T, body string) (int, string) {
 func fakeZee(t *testing.T, s config.Settings, run func(*config.Settings), test func(settings.Test) settings.TestResult) {
 	reqR, reqW := io.Pipe() // window → zee
 	repR, repW := io.Pipe() // zee → window
-	zee = connect(repR, reqW, func() {})
+	zee = connect(repR, reqW, nil, func() {})
 	if test == nil {
 		test = func(tt settings.Test) settings.TestResult { return settings.RunTest(s.PostTranscribe, "", tt) }
 	}

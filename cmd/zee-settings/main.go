@@ -311,8 +311,8 @@ type conn struct {
 }
 
 // connect reads zee's replies from in until zee closes it (it quit), and
-// then calls gone.
-func connect(in io.Reader, out io.Writer, gone func()) *conn {
+// then calls gone. When a reply sets Show, onShow brings the window forward.
+func connect(in io.Reader, out io.Writer, onShow, gone func()) *conn {
 	c := &conn{out: out, waiting: map[int]chan settings.Reply{}, ready: make(chan struct{})}
 	go func() {
 		sc := bufio.NewScanner(in)
@@ -335,6 +335,9 @@ func connect(in io.Reader, out io.Writer, gone func()) *conn {
 			case <-c.ready:
 			default:
 				close(c.ready)
+			}
+			if r.Show && onShow != nil {
+				onShow()
 			}
 		}
 		c.mu.Lock()
@@ -656,6 +659,7 @@ func api() http.Handler {
 
 func main() {
 	fromZee := flag.Bool("from-zee", false, "zee opened this window: it talks to zee on stdin and stdout, and quits when zee does (required)")
+	startHidden := flag.Bool("hidden", false, "start hidden until zee asks to show the window")
 	flag.StringVar(&logDirFlag, "logdir", "", "zee's log folder (zee passes it)")
 	flag.Func("pin", "name=value: a setting zee's command line set for this run (zee passes it)", func(s string) error {
 		k, v, ok := strings.Cut(s, "=")
@@ -671,23 +675,37 @@ func main() {
 		os.Exit(2)
 	}
 	icon, _ := assets.ReadFile("icon.png")
-	var win *application.WebviewWindow
+	var (
+		win      *application.WebviewWindow
+		started  atomic.Bool
+		wantShow atomic.Bool
+		quitting atomic.Bool
+	)
+	showWindow := func() {
+		if !started.Load() {
+			wantShow.Store(true)
+			return
+		}
+		if win != nil {
+			win.Show()
+			win.Focus()
+			win.ExecJS("window.refreshSettings?.()")
+		}
+	}
 	app := application.New(application.Options{
 		Name:   "Zee Settings",
 		Icon:   icon,
 		Assets: application.AssetOptions{Handler: api()},
 		// Accessory: no Dock icon for a window that belongs to zee's tray icon.
-		// The default menu stays, so Cmd+C/V/Z keep working in its fields.
-		Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true, ActivationPolicy: application.ActivationPolicyAccessory},
+		// Closing the window hides it rather than quitting so reopening needs
+		// no fork() from zee and no WebKit cold start; zee closing stdin quits it.
+		Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false, ActivationPolicy: application.ActivationPolicyAccessory},
 		// One window per config: opening Settings again brings it to the front.
 		SingleInstance: &application.SingleInstanceOptions{
 			// Wails names a lock file after it, so no path separators.
 			UniqueID: fmt.Sprintf("zee-settings-%x", sha256.Sum256([]byte(config.Dir())))[:29],
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
-				if win != nil {
-					win.Show()
-					win.Focus()
-				}
+				showWindow()
 			},
 		},
 	})
@@ -697,6 +715,7 @@ func main() {
 		Width:         760,
 		Height:        760,
 		DisableResize: true,
+		Hidden:        *startHidden,
 		URL:           "/",
 		Mac: application.MacWindow{
 			InvisibleTitleBarHeight: 52,
@@ -707,17 +726,25 @@ func main() {
 	// An accessory app is not brought to the front at launch (Wails activates
 	// only a regular one), and zee starts this one with exec, not through
 	// LaunchServices: focus it once it runs, or it opens behind the app in use.
-	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { win.Focus() })
-	// Closing the window while a model downloads only hides it: the download
-	// goes on. When it ends, the window comes back to show how it went.
+	// When started hidden, stay hidden unless zee already asked to show it.
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		started.Store(true)
+		if !*startHidden || wantShow.Swap(false) {
+			win.Show()
+			win.Focus()
+		}
+	})
+	// Closing the window hides it instead of exiting, so reopening is instant
+	// and never forces zee to fork() again. If a download is in progress, the
+	// window comes back once it ends to show how it went.
 	var waiting atomic.Bool
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if !running() {
+		if quitting.Load() {
 			return
 		}
 		e.Cancel()
 		win.Hide()
-		if waiting.Swap(true) {
+		if !running() || waiting.Swap(true) {
 			return
 		}
 		go func() {
@@ -725,15 +752,17 @@ func main() {
 			for running() {
 				time.Sleep(time.Second)
 			}
-			if !win.IsVisible() {
-				win.Show()
-				win.Focus()
+			if !win.IsVisible() && !quitting.Load() {
+				showWindow()
 			}
 		}()
 	})
 	// stdin is a pipe from zee, which closes when zee quits, and the window
 	// goes with it.
-	zee = connect(os.Stdin, os.Stdout, app.Quit)
+	zee = connect(os.Stdin, os.Stdout, showWindow, func() {
+		quitting.Store(true)
+		app.Quit()
+	})
 	if err := app.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "zee-settings:", err)
 		os.Exit(1)

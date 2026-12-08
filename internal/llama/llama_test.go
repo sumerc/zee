@@ -40,4 +40,9 @@ func TestGenerate(t *testing.T) {
 	if out, err := m.Generate(prompt, 2); err == nil {
 		t.Errorf("a reply cut off at 2 tokens returned %q, want an error", out)
 	}
+	pages, cold := m.Touch()
+	if pages <= 0 {
+		t.Errorf("Touch() pages = %d, want > 0", pages)
+	}
+	t.Logf("touch: pages=%d cold=%d", pages, cold)
 }

@@ -3,10 +3,12 @@ package posttranscribe
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	"zee/config"
 	"zee/internal/llama"
 	"zee/localmodel"
+	"zee/log"
 )
 
 // maxLocalTokens bounds the local reply, so a model that does not stop holds
@@ -96,6 +98,28 @@ func loadLocal(m localmodel.Model) (*llama.Model, error) {
 	}
 	loaded, loadedPath = l, path
 	return l, nil
+}
+
+// warmLocal loads m if it is not resident yet; when already resident, it runs
+// a CPU-only mincore() Touch() to fault any macOS-evicted GGUF pages back into
+// RAM while the user is speaking, without taking the inference lock or touching
+// Metal.
+func warmLocal(m localmodel.Model) {
+	path := localmodel.Path(m)
+	localMu.Lock()
+	l := loaded
+	same := l != nil && loadedPath == path
+	localMu.Unlock()
+	if !same {
+		loadLocal(m) // an error comes back again from Rewrite
+		return
+	}
+	t := time.Now()
+	pages, cold := l.Touch()
+	if pages > 0 {
+		log.Info(fmt.Sprintf("model_touch engine=llama pages=%d cold=%d ms=%.1f",
+			pages, cold, float64(time.Since(t).Microseconds())/1000))
+	}
 }
 
 // unloadLocal frees the resident model, if any. It waits for a running
