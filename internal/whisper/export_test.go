@@ -11,5 +11,5 @@ var NewNoWarm = newNoWarm
 var AudioCtxFor = audioCtxFor
 
 func (c *Ctx) TranscribeAt(pcm []float32, lang string, audioCtx int) (string, error) {
-	return c.transcribeAt(pcm, lang, "", audioCtx)
+	return c.transcribeAt(pcm, lang, "", audioCtx, 0)
 }

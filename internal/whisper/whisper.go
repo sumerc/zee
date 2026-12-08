@@ -147,7 +147,7 @@ static float       zee_wsp_det_prob_get(void) { return zee_wsp_det_prob; }
 // call and avoids marshalling whisper_full_params' nested structs through cgo.
 static char *zee_wsp_transcribe(struct whisper_context *ctx, const float *pcm,
                                 int n, const char *lang, const char *prompt,
-                                int audio_ctx) {
+                                int audio_ctx, float temperature) {
     struct whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     p.print_progress   = false;
     p.print_realtime   = false;
@@ -160,6 +160,7 @@ static char *zee_wsp_transcribe(struct whisper_context *ctx, const float *pcm,
     p.translate        = false;   // transcribe in-language, never translate to English
     p.language         = lang;    // "auto" => detect (one extra decode step; patch 0001 reuses its encode)
     p.audio_ctx        = audio_ctx;  // 0 = full window; see audioCtxFor
+    p.temperature      = temperature; // 0 = greedy; > 0 only on Transcribe's fallback
 
     // No rolling context: each 30 s window decodes without the previous
     // window's text. no_context=true (the default) only clears context BETWEEN
@@ -220,6 +221,8 @@ static char *zee_wsp_transcribe(struct whisper_context *ctx, const float *pcm,
 import "C"
 
 import (
+	"bytes"
+	"compress/zlib"
 	"fmt"
 	"sync"
 	"unsafe"
@@ -315,14 +318,56 @@ func newNoWarm(path string) (*Ctx, error) {
 //
 // hints is optional vocabulary biasing (the same comma-separated string the
 // cloud providers take as `prompt`); "" disables it.
+//
+// A decode that repeats itself is decoded again at rising temperatures, as
+// openai-whisper does (see compressionRatio), until one passes or 1.0 is reached; the
+// last decode is returned. openai-whisper checks each 30 s window, so the
+// check runs only on a clip of one window: on a longer clip the whole
+// transcript is longer than any window and compresses better, and it would
+// trip the threshold on ordinary speech.
 func (c *Ctx) Transcribe(pcm []float32, lang, hints string) (string, error) {
-	return c.transcribeAt(pcm, lang, hints, audioCtxFor(len(pcm)))
+	ac := audioCtxFor(len(pcm))
+	text, err := c.transcribeAt(pcm, lang, hints, ac, 0)
+	if len(pcm) > 30*sampleRate {
+		return text, err
+	}
+	for _, t := range fallbackTemperatures {
+		if err != nil || compressionRatio(text) <= compressionRatioThreshold {
+			break
+		}
+		text, err = c.transcribeAt(pcm, lang, hints, ac, t)
+	}
+	return text, err
 }
 
-// transcribeAt is Transcribe with an explicit audio_ctx (0 = full window).
+// openai-whisper's repetition guard (transcribe.py decode_with_fallback), which
+// whisper.cpp lacks: whisper.cpp fails a decode only on low entropy, and an
+// exact repeat of a whole sentence passes that check. A loop repeats itself,
+// so zlib shrinks it far more than speech.
+const compressionRatioThreshold = 2.4 // compression_ratio_threshold
+
+// fallbackTemperatures are openai-whisper's temperatures after 0
+// (temperature_increment_on_fallback 0.2).
+var fallbackTemperatures = []float32{0.2, 0.4, 0.6, 0.8, 1.0}
+
+// compressionRatio is openai-whisper's compression_ratio (utils.py): the text's
+// UTF-8 length over the length of its zlib compression at the default level.
+func compressionRatio(text string) float64 {
+	if text == "" {
+		return 0
+	}
+	var b bytes.Buffer
+	w := zlib.NewWriter(&b)
+	w.Write([]byte(text))
+	w.Close()
+	return float64(len(text)) / float64(b.Len())
+}
+
+// transcribeAt is one decode with an explicit audio_ctx (0 = full window) and
+// temperature (0 = greedy), without the fallback.
 // Production always goes through Transcribe/audioCtxFor; tests use this to
 // exercise reduced windows directly.
-func (c *Ctx) transcribeAt(pcm []float32, lang, hints string, audioCtx int) (string, error) {
+func (c *Ctx) transcribeAt(pcm []float32, lang, hints string, audioCtx int, temperature float32) (string, error) {
 	if len(pcm) == 0 {
 		return "", nil
 	}
@@ -344,7 +389,7 @@ func (c *Ctx) transcribeAt(pcm []float32, lang, hints string, audioCtx int) (str
 	C.zee_wsp_det_clear()
 	out := C.zee_wsp_transcribe(c.ptr,
 		(*C.float)(unsafe.Pointer(&pcm[0])), C.int(len(pcm)),
-		cLang, cHints, C.int(audioCtx))
+		cLang, cHints, C.int(audioCtx), C.float(temperature))
 	c.detLang = C.GoString(C.zee_wsp_det_lang_get())
 	c.detProb = float64(C.zee_wsp_det_prob_get())
 	callMu.Unlock()
