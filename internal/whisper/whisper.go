@@ -224,7 +224,9 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"strings"
 	"sync"
+	"unicode"
 	"unsafe"
 )
 
@@ -246,7 +248,15 @@ const sampleRate = 16000
 // transcript. TestAudioCtxFaultMatrix (ZEE_AC_DEBUG=1) covers the shrink and
 // grow sequences. The quality and latency measurements are in zee-evals,
 // stt/design-notes.md (2026-12-07).
-func audioCtxFor(n int) int { return min(1500, max(384, (n*65+sampleRate-1)/sampleRate)) }
+//
+// Above the floor a sized window still makes the decoder loop on some clips,
+// and the full window does not (zee-evals, 2026-12-09), so Transcribe decodes
+// a transcript that repeats itself again on the full window.
+func audioCtxFor(n int) int { return min(fullWindow, max(384, (n*65+sampleRate-1)/sampleRate)) }
+
+// fullWindow is whisper's whole encoder window (30 s), the one openai-whisper
+// always encodes.
+const fullWindow = 1500
 
 // Available reports whether local Whisper transcription is compiled in.
 func Available() bool { return true }
@@ -319,21 +329,30 @@ func newNoWarm(path string) (*Ctx, error) {
 // hints is optional vocabulary biasing (the same comma-separated string the
 // cloud providers take as `prompt`); "" disables it.
 //
-// A decode that repeats itself is decoded again at rising temperatures, as
-// openai-whisper does (see compressionRatio), until one passes or 1.0 is reached; the
-// last decode is returned; a retry that fails returns the decode before it.
-// openai-whisper checks each 30 s window, so the
-// check runs only on a clip of one window: on a longer clip the whole
-// transcript is longer than any window and compresses better, and it would
-// trip the threshold on ordinary speech.
+// The first decode runs on a window sized to the clip (audioCtxFor). If its
+// transcript repeats itself (see repeats), the clip is decoded again on the
+// full window, as openai-whisper always decodes it.
+//
+// A decode that still repeats itself is decoded again at rising temperatures,
+// as openai-whisper does (see compressionRatio), until one passes or 1.0 is
+// reached; the last decode is returned. A retry that fails returns the decode
+// before it. openai-whisper checks each 30 s window, so the check runs only on
+// a clip of one window: on a longer clip the whole transcript is longer than
+// any window and compresses better, and it would trip the threshold on
+// ordinary speech.
 func (c *Ctx) Transcribe(pcm []float32, lang, hints string) (string, error) {
 	ac := audioCtxFor(len(pcm))
 	text, err := c.transcribeAt(pcm, lang, hints, ac, 0)
-	if len(pcm) > 30*sampleRate {
-		return text, err
-	}
 	if err != nil {
 		return text, err
+	}
+	if ac < fullWindow && repeats(text) {
+		if full, err := c.transcribeAt(pcm, lang, hints, 0, 0); err == nil {
+			text, ac = full, 0
+		}
+	}
+	if len(pcm) > 30*sampleRate {
+		return text, nil
 	}
 	for _, t := range fallbackTemperatures {
 		if compressionRatio(text) <= compressionRatioThreshold {
@@ -346,6 +365,52 @@ func (c *Ctx) Transcribe(pcm []float32, lang, hints string) (string, error) {
 		text = retry
 	}
 	return text, nil
+}
+
+// repeatRun is how many words in a row must occur twice for repeats to call a
+// transcript a loop. Shorter runs occur in ordinary speech.
+const repeatRun = 6
+
+// repeats reports whether text repeats itself the way a decoder loop does: a
+// run of repeatRun words that occurs twice, a sentence of two or more words
+// that occurs again, or a one-word sentence three times in a row ("Biliyorsun.
+// Biliyorsun. Biliyorsun."). Case and punctuation are ignored. On the corpus in
+// zee-evals (stt/design-notes.md, 2026-12-09) no full-window transcript trips it,
+// so a hit costs one more decode and nothing else.
+func repeats(text string) bool {
+	words := func(s string) []string {
+		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+	}
+	w := words(text)
+	runs := map[string]bool{}
+	for i := 0; i+repeatRun <= len(w); i++ {
+		k := strings.Join(w[i:i+repeatRun], " ")
+		if runs[k] {
+			return true
+		}
+		runs[k] = true
+	}
+	var prev []string
+	sentences := map[string]bool{}
+	for _, s := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(".!?…", r) }) {
+		sw := words(s)
+		if len(sw) == 0 {
+			continue
+		}
+		k := strings.Join(sw, " ")
+		if len(sw) >= 2 && sentences[k] {
+			return true
+		}
+		sentences[k] = true
+		if len(sw) == 1 && len(prev) == 2 && prev[0] == k && prev[1] == k {
+			return true
+		}
+		prev = append(prev, k)
+		if len(prev) > 2 {
+			prev = prev[1:]
+		}
+	}
+	return false
 }
 
 // openai-whisper's repetition guard (transcribe.py decode_with_fallback), which
