@@ -1025,12 +1025,7 @@ $("reveal_logs").textContent = /Mac/.test(navigator.platform) ? "Show in Finder"
 $("auto_paste").onchange = e => save({auto_paste: e.target.checked});
 $("auto_start").onchange = e => save({auto_start: e.target.checked});
 
-// keepEdits: the window is already visible; a field that has focus may hold
-// text the user has not saved, and render() would drop it.
-window.refreshSettings = keepEdits => {
-  if (keepEdits && document.activeElement?.matches("input, textarea, select")) return;
-  fetch("/api/state").then(r => r.json()).then(s => { st = s; render(); });
-};
+window.refreshSettings = () => fetch("/api/state").then(r => r.json()).then(s => { st = s; render(); });
 window.refreshSettings();
 </script>
 </body>
