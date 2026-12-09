@@ -191,8 +191,13 @@ func profile(c config.PostTranscribe) (config.Profile, error) {
 
 // Resolve returns c as it runs: an Active that names no profile (a typo in
 // config.json) is cleared, so it acts as None instead of failing every
-// recording; Auto is kept. ok is false when Active was cleared.
+// recording, and ok is false. Auto is kept while a profile has an
+// Applications rule; without one it can pick no profile, so it is None.
 func Resolve(c config.PostTranscribe) (r config.PostTranscribe, ok bool) {
+	if c.Active == Auto && !hasAutoApps(c) {
+		c.Active = ""
+		return c, true
+	}
 	if _, err := profile(c); c.Active != "" && c.Active != Auto && err != nil {
 		c.Active = ""
 		return c, false

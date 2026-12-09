@@ -403,8 +403,12 @@ func TestForApp(t *testing.T) {
 	if got := ForApp(c, "Claude", "com.anthropic.claudefordesktop").Active; got != "clean" {
 		t.Errorf("a profile picked by hand became %q", got)
 	}
-	if r, ok := Resolve(defaults(Auto)); !ok || r.Active != Auto {
+	c.Active = Auto
+	if r, ok := Resolve(c); !ok || r.Active != Auto {
 		t.Errorf("Resolve(auto) = %q, %v; want auto kept", r.Active, ok)
+	}
+	if r, ok := Resolve(defaults(Auto)); !ok || r.Active != "" {
+		t.Errorf("Resolve(auto) with no Applications rule = %q, %v; want None", r.Active, ok)
 	}
 	c.Profiles[Auto] = config.Profile{Prompt: "x"}
 	if slices.Contains(Profiles(c), Auto) {

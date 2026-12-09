@@ -57,15 +57,6 @@ static struct llama_context *zee_llama_context(struct llama_model *m, int n_ctx)
 	return llama_init_from_model(m, cp);
 }
 
-typedef struct {
-	int prefill_tokens;
-	int cached_tokens;
-	int output_tokens;
-	int decode_steps;
-	int drafted;
-	int accepted;
-} zee_llama_stats;
-
 // zee_llama_touch faults the model's mmap-backed GGUF pages back into RAM.
 // llama.cpp maps the GGUF read-only via mmap (and on Apple Silicon Metal wraps
 // those same pages without copying); macOS drops clean file-backed pages under
@@ -214,10 +205,10 @@ static inline int zee_llama_append_piece(const struct llama_vocab *vocab, llama_
 }
 
 // zee_llama_generate decodes prompt and samples greedily until an
-// end-of-generation token. When use_kv != 0, it reuses the longest common
-// prefix of cached_toks already resident in the KV cache. When use_pld != 0
-// and draft_k > 0, it speculatively verifies up to draft_k tokens looked up
-// from the input transcript in one batched llama_decode call per step.
+// end-of-generation token. It reuses the longest common prefix of
+// cached_toks already resident in the KV cache, and when draft_k > 0 it
+// speculatively verifies up to draft_k tokens looked up from the input
+// transcript in one batched llama_decode call per step.
 //
 // Returns reply byte length, or a negative error:
 // -1 tokenize, -2 prompt too long, -3 decode, -4 out of memory, -5 no
@@ -225,9 +216,7 @@ static inline int zee_llama_append_piece(const struct llama_vocab *vocab, llama_
 static int zee_llama_generate(struct llama_model *m, struct llama_context *ctx,
                               llama_token **cached_toks, int *cached_len,
                               const char *prompt, int max_tokens,
-                              int use_kv, int use_pld, int draft_k,
-                              char *out, int out_cap, zee_llama_stats *st) {
-	memset(st, 0, sizeof(*st));
+                              int draft_k, char *out, int out_cap) {
 	const struct llama_vocab *vocab = llama_model_get_vocab(m);
 	llama_memory_t mem = llama_get_memory(ctx);
 
@@ -246,7 +235,7 @@ static int zee_llama_generate(struct llama_model *m, struct llama_context *ctx,
 	}
 
 	int lcp = 0;
-	if (use_kv && *cached_toks != NULL && *cached_len > 0) {
+	if (*cached_toks != NULL && *cached_len > 0) {
 		int lim = *cached_len < n_prompt ? *cached_len : n_prompt;
 		// Always leave at least 1 prompt token to decode so logits are fresh.
 		if (lim > 0) lim--;
@@ -266,8 +255,6 @@ static int zee_llama_generate(struct llama_model *m, struct llama_context *ctx,
 	}
 
 	int n_eval = n_prompt - lcp;
-	st->cached_tokens = lcp;
-	st->prefill_tokens = n_eval;
 
 	struct llama_batch pbatch = llama_batch_init(n_eval, 0, 1);
 	pbatch.n_tokens = n_eval;
@@ -295,7 +282,7 @@ static int zee_llama_generate(struct llama_model *m, struct llama_context *ctx,
 
 	int n_src = 0;
 	llama_token *src_toks = NULL;
-	if (use_pld && draft_k > 0) {
+	if (draft_k > 0) {
 		src_toks = zee_llama_tokenize_source(vocab, prompt, &n_src);
 	}
 
@@ -364,8 +351,6 @@ static int zee_llama_generate(struct llama_model *m, struct llama_context *ctx,
 			dbatch.logits[1 + j]    = 1;
 		}
 
-		st->decode_steps++;
-		st->drafted += n_draft;
 		if (llama_decode(ctx, dbatch) != 0) {
 			ret = -3;
 			break;
@@ -388,7 +373,6 @@ static int zee_llama_generate(struct llama_model *m, struct llama_context *ctx,
 			break;
 		}
 
-		st->accepted += accepted;
 		if (accepted < n_draft) {
 			// Drop rejected draft tokens from KV cache.
 			if (!llama_memory_seq_rm(mem, 0, n_past + 1 + accepted, -1)) {
@@ -404,7 +388,6 @@ static int zee_llama_generate(struct llama_model *m, struct llama_context *ctx,
 		t_cur = next_tok;
 	}
 
-	st->output_tokens = n_gen;
 	llama_sampler_free(smpl);
 	llama_batch_free(dbatch);
 	free(src_toks);
@@ -428,20 +411,10 @@ func Available() bool { return true }
 // a dictation) plus its rewrite fits with room to spare.
 const contextTokens = 4096
 
-// defaultDraftK is the prompt-lookup speculative draft window per decode pass.
-const defaultDraftK = 12
+// draftK is the prompt-lookup speculative draft window per decode pass.
+const draftK = 12
 
 var initOnce sync.Once
-
-// generateStats reports prefix-cache and prompt-lookup metrics for one call.
-type generateStats struct {
-	PrefillTokens int
-	CachedTokens  int
-	OutputTokens  int
-	DecodeSteps   int
-	Drafted       int
-	Accepted      int
-}
 
 // Model is a loaded GGUF chat model with one context.
 type Model struct {
@@ -496,51 +469,29 @@ func (m *Model) Touch() (pages, cold int) {
 // the reply. A reply that does not end within maxTokens, or within the room
 // the prompt leaves in the context, is an error, not a cut-short text.
 func (m *Model) Generate(prompt string, maxTokens int) (string, error) {
-	out, _, err := m.generateWithOpts(prompt, maxTokens, true, true, defaultDraftK)
-	return out, err
-}
-
-func (m *Model) generateWithOpts(prompt string, maxTokens int, useKV, usePLD bool, draftK int) (string, generateStats, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.ctx == nil {
-		return "", generateStats{}, fmt.Errorf("llama: model is closed")
+		return "", fmt.Errorf("llama: model is closed")
 	}
 	cprompt := C.CString(prompt)
 	defer C.free(unsafe.Pointer(cprompt))
 	capBytes := maxTokens*32 + 1
 	buf := (*C.char)(C.malloc(C.size_t(capBytes)))
 	defer C.free(unsafe.Pointer(buf))
-	var kvFlag, pldFlag C.int
-	if useKV {
-		kvFlag = 1
-	}
-	if usePLD {
-		pldFlag = 1
-	}
-	var cst C.zee_llama_stats
 	n := C.zee_llama_generate(m.model, m.ctx, &m.cachedToks, &m.cachedLen,
-		cprompt, C.int(maxTokens), kvFlag, pldFlag, C.int(draftK),
-		buf, C.int(capBytes), &cst)
-	st := generateStats{
-		PrefillTokens: int(cst.prefill_tokens),
-		CachedTokens:  int(cst.cached_tokens),
-		OutputTokens:  int(cst.output_tokens),
-		DecodeSteps:   int(cst.decode_steps),
-		Drafted:       int(cst.drafted),
-		Accepted:      int(cst.accepted),
-	}
+		cprompt, C.int(maxTokens), C.int(draftK), buf, C.int(capBytes))
 	switch {
 	case n == -2:
-		return "", st, fmt.Errorf("llama: prompt too long for a %d-token context", contextTokens)
+		return "", fmt.Errorf("llama: prompt too long for a %d-token context", contextTokens)
 	case n == -5:
-		return "", st, fmt.Errorf("llama: reply did not end within its token limit")
+		return "", fmt.Errorf("llama: reply did not end within its token limit")
 	case n == -6:
-		return "", st, fmt.Errorf("llama: reply did not fit the output buffer")
+		return "", fmt.Errorf("llama: reply did not fit the output buffer")
 	case n < 0:
-		return "", st, fmt.Errorf("llama: generation failed (%d)", int(n))
+		return "", fmt.Errorf("llama: generation failed (%d)", int(n))
 	}
-	return C.GoStringN(buf, n), st, nil
+	return C.GoStringN(buf, n), nil
 }
 
 // Close frees the context and the model.

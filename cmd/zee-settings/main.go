@@ -677,19 +677,30 @@ func main() {
 	icon, _ := assets.ReadFile("icon.png")
 	var (
 		win      *application.WebviewWindow
-		started  atomic.Bool
-		wantShow atomic.Bool
 		quitting atomic.Bool
+		// startMu orders a show request against ApplicationStarted: a request
+		// before it is kept in wantShow, one after it shows the window.
+		startMu  sync.Mutex
+		started  bool
+		wantShow bool
 	)
 	showWindow := func() {
-		if !started.Load() {
-			wantShow.Store(true)
+		startMu.Lock()
+		if !started {
+			wantShow = true
+			startMu.Unlock()
 			return
 		}
+		startMu.Unlock()
 		if win != nil {
+			// A visible window keeps what the user is typing: refresh only a
+			// hidden one, whose settings may be old.
+			wasVisible := win.IsVisible()
 			win.Show()
 			win.Focus()
-			win.ExecJS("window.refreshSettings?.()")
+			if !wasVisible {
+				win.ExecJS("window.refreshSettings?.()")
+			}
 		}
 	}
 	app := application.New(application.Options{
@@ -704,8 +715,11 @@ func main() {
 		SingleInstance: &application.SingleInstanceOptions{
 			// Wails names a lock file after it, so no path separators.
 			UniqueID: fmt.Sprintf("zee-settings-%x", sha256.Sum256([]byte(config.Dir())))[:29],
-			OnSecondInstanceLaunch: func(application.SecondInstanceData) {
-				showWindow()
+			// A second zee's hidden pre-spawn is not a request to show.
+			OnSecondInstanceLaunch: func(d application.SecondInstanceData) {
+				if !slices.Contains(d.Args, "-hidden") {
+					showWindow()
+				}
 			},
 		},
 	})
@@ -728,8 +742,11 @@ func main() {
 	// LaunchServices: focus it once it runs, or it opens behind the app in use.
 	// When started hidden, stay hidden unless zee already asked to show it.
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		started.Store(true)
-		if !*startHidden || wantShow.Swap(false) {
+		startMu.Lock()
+		started = true
+		show := !*startHidden || wantShow
+		startMu.Unlock()
+		if show {
 			win.Show()
 			win.Focus()
 		}

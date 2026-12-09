@@ -321,7 +321,8 @@ func newNoWarm(path string) (*Ctx, error) {
 //
 // A decode that repeats itself is decoded again at rising temperatures, as
 // openai-whisper does (see compressionRatio), until one passes or 1.0 is reached; the
-// last decode is returned. openai-whisper checks each 30 s window, so the
+// last decode is returned; a retry that fails returns the decode before it.
+// openai-whisper checks each 30 s window, so the
 // check runs only on a clip of one window: on a longer clip the whole
 // transcript is longer than any window and compresses better, and it would
 // trip the threshold on ordinary speech.
@@ -331,13 +332,20 @@ func (c *Ctx) Transcribe(pcm []float32, lang, hints string) (string, error) {
 	if len(pcm) > 30*sampleRate {
 		return text, err
 	}
+	if err != nil {
+		return text, err
+	}
 	for _, t := range fallbackTemperatures {
-		if err != nil || compressionRatio(text) <= compressionRatioThreshold {
+		if compressionRatio(text) <= compressionRatioThreshold {
 			break
 		}
-		text, err = c.transcribeAt(pcm, lang, hints, ac, t)
+		retry, err := c.transcribeAt(pcm, lang, hints, ac, t)
+		if err != nil {
+			break
+		}
+		text = retry
 	}
-	return text, err
+	return text, nil
 }
 
 // openai-whisper's repetition guard (transcribe.py decode_with_fallback), which

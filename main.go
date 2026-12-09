@@ -838,7 +838,7 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 var (
 	settingsWinMu   sync.Mutex
 	settingsWinID   uint64
-	settingsWinShow func(config.Settings) error
+	settingsWinShow func() error
 )
 
 // openSettings reveals the running settings window, or spawns a new one if it
@@ -847,8 +847,8 @@ func openSettings() { startSettings(false) }
 
 // startSettings spawns zee-settings next to the zee binary, or brings the
 // already-running hidden window forward over its open stdin pipe. When hidden
-// is true (pre-spawn at startup), startup errors are logged rather than shown
-// in a modal alert. zee owns the settings: the window sends each change on its
+// is true (pre-spawn at startup), its errors are logged rather than shown in a
+// modal alert until the user first opens the window. zee owns the settings: the window sends each change on its
 // stdout and gets the saved settings back on its stdin (serveSettings).
 func startSettings(hidden bool) {
 	settingsWinMu.Lock()
@@ -858,7 +858,7 @@ func startSettings(hidden bool) {
 		if hidden {
 			return
 		}
-		if err := show(config.Get()); err == nil {
+		if err := show(); err == nil {
 			return
 		}
 	}
@@ -897,18 +897,25 @@ func startSettings(hidden bool) {
 	}
 
 	lw := &lockedWriter{w: in}
+	var shown atomic.Bool // the user has seen this window: its errors get an alert
+	shown.Store(!hidden)
 	settingsWinMu.Lock()
 	settingsWinID++
 	id := settingsWinID
-	settingsWinShow = func(s config.Settings) error {
-		return json.NewEncoder(lw).Encode(settings.Reply{Settings: s, Show: true})
+	settingsWinShow = func() error {
+		shown.Store(true)
+		// The settings are read under the writer's lock, so a reply to a
+		// change that serveSettings writes after it is never older than them.
+		lw.mu.Lock()
+		defer lw.mu.Unlock()
+		return json.NewEncoder(lw.w).Encode(settings.Reply{Settings: config.Get(), Show: true})
 	}
 	settingsWinMu.Unlock()
 
 	go func() {
 		if err := serveSettings(out, lw, settingsEdits, func(c settings.Change) (config.Settings, error) { return editSettings(c) }, testPost); err != nil {
 			log.Errorf("settings window: stopped reading it: %v", err)
-			if !hidden {
+			if shown.Load() {
 				alert.Warn("Settings closed: zee could not read a change from it (" + err.Error() + "). That change was not saved.")
 			}
 		}
@@ -927,7 +934,7 @@ func startSettings(hidden bool) {
 		if err := cmd.Wait(); err != nil {
 			tail := strings.TrimSpace(string(stderr.buf))
 			log.Errorf("settings window: %v: %s", err, tail)
-			if !hidden {
+			if shown.Load() {
 				alert.Warn("Settings closed with an error.\n\n" + cmp.Or(tail, err.Error()))
 			}
 		}
