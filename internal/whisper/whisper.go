@@ -333,7 +333,8 @@ func newNoWarm(path string) (*Ctx, error) {
 //
 // The first decode runs on a window sized to the clip (audioCtxFor). If its
 // transcript repeats itself (see repeats), the clip is decoded again on the
-// full window, as openai-whisper always decodes it.
+// full window, as openai-whisper always decodes it; that text replaces the
+// first only if it is not empty and does not repeat itself.
 //
 // A decode that still repeats itself is decoded again at rising temperatures,
 // as openai-whisper does (see compressionRatio), until one passes or 1.0 is
@@ -349,8 +350,14 @@ func (c *Ctx) Transcribe(pcm []float32, lang, hints string) (string, error) {
 		return text, err
 	}
 	if ac < fullWindow && repeats(text) {
-		if full, err := c.transcribeAt(pcm, lang, hints, 0, 0); err == nil {
+		lang0, p0 := c.LastDetection()
+		if full, err := c.transcribeAt(pcm, lang, hints, 0, 0); err == nil && full != "" && !repeats(full) {
 			text, ac = full, 0
+		} else {
+			// Keep the detection that goes with the text returned.
+			c.mu.Lock()
+			c.detLang, c.detProb = lang0, p0
+			c.mu.Unlock()
 		}
 	}
 	if len(pcm) > 30*sampleRate {
@@ -389,10 +396,15 @@ const repeatRun = 6
 //
 // Case and punctuation are ignored except to split sentences. On the corpus in
 // zee-evals (stt/design-notes.md, 2026-12-09) no full-window transcript trips
-// it, and a hit costs one more decode and nothing else.
+// it, and a hit costs one more decode. A word is letters, digits and marks:
+// the vowel signs of Indic scripts are marks, not letters. Scripts written
+// without spaces (Chinese, Japanese) give one "word" per sentence, so only the
+// back-to-back rule sees them.
 func repeats(text string) bool {
 	words := func(s string) []string {
-		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
+		})
 	}
 	w := words(text)
 	runs := map[string]bool{}
@@ -488,12 +500,14 @@ func (c *Ctx) transcribeAt(pcm []float32, lang, hints string, audioCtx int, temp
 	out := C.zee_wsp_transcribe(c.ptr,
 		(*C.float)(unsafe.Pointer(&pcm[0])), C.int(len(pcm)),
 		cLang, cHints, C.int(audioCtx), C.float(temperature))
-	c.detLang = C.GoString(C.zee_wsp_det_lang_get())
-	c.detProb = float64(C.zee_wsp_det_prob_get())
+	detLang := C.GoString(C.zee_wsp_det_lang_get())
+	detProb := float64(C.zee_wsp_det_prob_get())
 	callMu.Unlock()
 	if out == nil {
+		// A failed decode leaves the detection of the last one that worked.
 		return "", fmt.Errorf("whisper: transcribe failed")
 	}
+	c.detLang, c.detProb = detLang, detProb
 	defer C.free(unsafe.Pointer(out))
 	return C.GoString(out), nil
 }

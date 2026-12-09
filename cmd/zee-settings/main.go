@@ -693,14 +693,12 @@ func main() {
 		}
 		startMu.Unlock()
 		if win != nil {
-			// A visible window keeps what the user is typing: refresh only a
-			// hidden one, whose settings may be old.
-			wasVisible := win.IsVisible()
+			// zee may have changed the settings since the page read them. A
+			// visible window keeps a field the user is typing in.
+			keepEdits := win.IsVisible()
 			win.Show()
 			win.Focus()
-			if !wasVisible {
-				win.ExecJS("window.refreshSettings?.()")
-			}
+			win.ExecJS(fmt.Sprintf("window.refreshSettings?.(%t)", keepEdits))
 		}
 	}
 	app := application.New(application.Options{
