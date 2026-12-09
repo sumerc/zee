@@ -19,6 +19,12 @@ func TestRepeats(t *testing.T) {
 		{"Go ahead please. Go ahead please.", true},
 		// one word as a sentence three times in a row
 		{"User arasında paylaşıldığı için biliyorsun. Biliyorsun. Biliyorsun. Biliyorsun.", true},
+		// back to back with no punctuation (Dispatch review on PR #45)
+		{"Biliyorsun, biliyorsun, biliyorsun, biliyorsun.", true},
+		{"Evet evet evet evet evet evet", true},
+		{"ok go ahead please go ahead please", true},
+		// two words twice in a row is ordinary Turkish
+		{"Bunu yaptın değil mi değil mi?", false},
 		// ordinary dictation
 		{"Bence Handy'nin bunu nasıl yaptığını koddan anlayabilirsin. Ya da VOQL diye bir tane konsol projede vardı.", false},
 		// one word twice is speech, not a loop

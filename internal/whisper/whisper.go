@@ -224,6 +224,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -250,8 +251,9 @@ const sampleRate = 16000
 // stt/design-notes.md (2026-12-07).
 //
 // Above the floor a sized window still makes the decoder loop on some clips,
-// and the full window does not (zee-evals, 2026-12-09), so Transcribe decodes
-// a transcript that repeats itself again on the full window.
+// and the full window does not (zee-evals, 2026-12-09). So when the
+// sized-window transcript repeats itself, Transcribe decodes the clip again on
+// the full window.
 func audioCtxFor(n int) int { return min(fullWindow, max(384, (n*65+sampleRate-1)/sampleRate)) }
 
 // fullWindow is whisper's whole encoder window (30 s), the one openai-whisper
@@ -367,16 +369,27 @@ func (c *Ctx) Transcribe(pcm []float32, lang, hints string) (string, error) {
 	return text, nil
 }
 
-// repeatRun is how many words in a row must occur twice for repeats to call a
-// transcript a loop. Shorter runs occur in ordinary speech.
+// repeatRun is n in seq-rep-n (Welleck et al. 2019, "Neural Text Generation
+// with Unlikelihood Training"), the share of a text's n-word runs that are
+// repeats. repeats treats seq-rep-6 > 0, any 6-word run seen twice, as a
+// loop. The paper uses n = 4; 6 is the shortest n with no hit on zee-evals'
+// full-window transcripts (stt/design-notes.md, 2026-12-09), and a hit only
+// costs one more decode.
 const repeatRun = 6
 
-// repeats reports whether text repeats itself the way a decoder loop does: a
-// run of repeatRun words that occurs twice, a sentence of two or more words
-// that occurs again, or a one-word sentence three times in a row ("Biliyorsun.
-// Biliyorsun. Biliyorsun."). Case and punctuation are ignored. On the corpus in
-// zee-evals (stt/design-notes.md, 2026-12-09) no full-window transcript trips it,
-// so a hit costs one more decode and nothing else.
+// repeats reports whether text repeats itself the way a decoder loop does:
+//   - a run of repeatRun words that occurs twice anywhere;
+//   - a sentence of two or more words that occurs again;
+//   - words said back to back: any run three times in a row ("evet evet
+//     evet", "Biliyorsun. Biliyorsun. Biliyorsun."), or a run of three or more
+//     words twice in a row ("go ahead please go ahead please"). Two words twice
+//     ("değil mi değil mi") is ordinary speech. This follows the "phrase
+//     repeated in immediate succession" check of recent captioning and
+//     lecture pipelines (2026); it catches loops shorter than repeatRun.
+//
+// Case and punctuation are ignored except to split sentences. On the corpus in
+// zee-evals (stt/design-notes.md, 2026-12-09) no full-window transcript trips
+// it, and a hit costs one more decode and nothing else.
 func repeats(text string) bool {
 	words := func(s string) []string {
 		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
@@ -390,24 +403,36 @@ func repeats(text string) bool {
 		}
 		runs[k] = true
 	}
-	var prev []string
+	if backToBack(w, 1, 3) || backToBack(w, 3, 2) {
+		return true
+	}
 	sentences := map[string]bool{}
 	for _, s := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(".!?…", r) }) {
 		sw := words(s)
-		if len(sw) == 0 {
+		if len(sw) < 2 {
 			continue
 		}
 		k := strings.Join(sw, " ")
-		if len(sw) >= 2 && sentences[k] {
+		if sentences[k] {
 			return true
 		}
 		sentences[k] = true
-		if len(sw) == 1 && len(prev) == 2 && prev[0] == k && prev[1] == k {
-			return true
-		}
-		prev = append(prev, k)
-		if len(prev) > 2 {
-			prev = prev[1:]
+	}
+	return false
+}
+
+// backToBack reports whether w holds a run of at least minLen words that
+// occurs times times in a row.
+func backToBack(w []string, minLen, times int) bool {
+	for n := minLen; n*times <= len(w); n++ {
+		for i := 0; i+n*times <= len(w); i++ {
+			j := 1
+			for j < times && slices.Equal(w[i:i+n], w[i+j*n:i+(j+1)*n]) {
+				j++
+			}
+			if j == times {
+				return true
+			}
 		}
 	}
 	return false
