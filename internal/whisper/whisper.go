@@ -147,7 +147,7 @@ static float       zee_wsp_det_prob_get(void) { return zee_wsp_det_prob; }
 // call and avoids marshalling whisper_full_params' nested structs through cgo.
 static char *zee_wsp_transcribe(struct whisper_context *ctx, const float *pcm,
                                 int n, const char *lang, const char *prompt,
-                                int audio_ctx) {
+                                int audio_ctx, float temperature) {
     struct whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     p.print_progress   = false;
     p.print_realtime   = false;
@@ -160,6 +160,7 @@ static char *zee_wsp_transcribe(struct whisper_context *ctx, const float *pcm,
     p.translate        = false;   // transcribe in-language, never translate to English
     p.language         = lang;    // "auto" => detect (one extra decode step; patch 0001 reuses its encode)
     p.audio_ctx        = audio_ctx;  // 0 = full window; see audioCtxFor
+    p.temperature      = temperature; // 0 = greedy; > 0 only on Transcribe's fallback
 
     // No rolling context: each 30 s window decodes without the previous
     // window's text. no_context=true (the default) only clears context BETWEEN
@@ -220,8 +221,13 @@ static char *zee_wsp_transcribe(struct whisper_context *ctx, const float *pcm,
 import "C"
 
 import (
+	"bytes"
+	"compress/zlib"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
+	"unicode"
 	"unsafe"
 )
 
@@ -243,7 +249,16 @@ const sampleRate = 16000
 // transcript. TestAudioCtxFaultMatrix (ZEE_AC_DEBUG=1) covers the shrink and
 // grow sequences. The quality and latency measurements are in zee-evals,
 // stt/design-notes.md (2026-12-07).
-func audioCtxFor(n int) int { return min(1500, max(384, (n*65+sampleRate-1)/sampleRate)) }
+//
+// Above the floor a sized window still makes the decoder loop on some clips,
+// and the full window does not (zee-evals, 2026-12-09). So when the
+// sized-window transcript repeats itself, Transcribe decodes the clip again on
+// the full window.
+func audioCtxFor(n int) int { return min(fullWindow, max(384, (n*65+sampleRate-1)/sampleRate)) }
+
+// fullWindow is whisper's whole encoder window (30 s), the one openai-whisper
+// always encodes.
+const fullWindow = 1500
 
 // Available reports whether local Whisper transcription is compiled in.
 func Available() bool { return true }
@@ -315,14 +330,154 @@ func newNoWarm(path string) (*Ctx, error) {
 //
 // hints is optional vocabulary biasing (the same comma-separated string the
 // cloud providers take as `prompt`); "" disables it.
+//
+// The first decode runs on a window sized to the clip (audioCtxFor). If its
+// transcript repeats itself (see repeats), the clip is decoded again on the
+// full window, as openai-whisper always decodes it; that text replaces the
+// first only if it is not empty and does not repeat itself.
+//
+// A decode that still repeats itself is decoded again at rising temperatures,
+// as openai-whisper does (see compressionRatio), until one passes or 1.0 is
+// reached; the last decode is returned. A retry that fails returns the decode
+// before it. openai-whisper checks each 30 s window, so the check runs only on
+// a clip of one window: on a longer clip the whole transcript is longer than
+// any window and compresses better, and it would trip the threshold on
+// ordinary speech.
 func (c *Ctx) Transcribe(pcm []float32, lang, hints string) (string, error) {
-	return c.transcribeAt(pcm, lang, hints, audioCtxFor(len(pcm)))
+	ac := audioCtxFor(len(pcm))
+	text, err := c.transcribeAt(pcm, lang, hints, ac, 0)
+	if err != nil {
+		return text, err
+	}
+	if ac < fullWindow && repeats(text) {
+		lang0, p0 := c.LastDetection()
+		if full, err := c.transcribeAt(pcm, lang, hints, 0, 0); err == nil && full != "" && !repeats(full) {
+			text, ac = full, 0
+		} else {
+			// Keep the detection that goes with the text returned.
+			c.mu.Lock()
+			c.detLang, c.detProb = lang0, p0
+			c.mu.Unlock()
+		}
+	}
+	if len(pcm) > 30*sampleRate {
+		return text, nil
+	}
+	for _, t := range fallbackTemperatures {
+		if compressionRatio(text) <= compressionRatioThreshold {
+			break
+		}
+		retry, err := c.transcribeAt(pcm, lang, hints, ac, t)
+		if err != nil {
+			break
+		}
+		text = retry
+	}
+	return text, nil
 }
 
-// transcribeAt is Transcribe with an explicit audio_ctx (0 = full window).
+// repeatRun is n in seq-rep-n (Welleck et al. 2019, "Neural Text Generation
+// with Unlikelihood Training"), the share of a text's n-word runs that are
+// repeats. repeats treats seq-rep-6 > 0, any 6-word run seen twice, as a
+// loop. The paper uses n = 4; 6 is the shortest n with no hit on zee-evals'
+// full-window transcripts (stt/design-notes.md, 2026-12-09), and a hit only
+// costs one more decode.
+const repeatRun = 6
+
+// repeats reports whether text repeats itself the way a decoder loop does:
+//   - a run of repeatRun words that occurs twice anywhere;
+//   - a sentence of two or more words that occurs again;
+//   - words said back to back: any run three times in a row ("evet evet
+//     evet", "Biliyorsun. Biliyorsun. Biliyorsun."), or a run of three or more
+//     words twice in a row ("go ahead please go ahead please"). Two words twice
+//     ("değil mi değil mi") is ordinary speech. This follows the "phrase
+//     repeated in immediate succession" check of recent captioning and
+//     lecture pipelines (2026); it catches loops shorter than repeatRun.
+//
+// Case and punctuation are ignored except to split sentences. On the corpus in
+// zee-evals (stt/design-notes.md, 2026-12-09) no full-window transcript trips
+// it, and a hit costs one more decode. A word is letters, digits and marks:
+// the vowel signs of Indic scripts are marks, not letters. Scripts written
+// without spaces (Chinese, Japanese) give one "word" per sentence, so only the
+// back-to-back rule sees them.
+func repeats(text string) bool {
+	words := func(s string) []string {
+		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
+		})
+	}
+	w := words(text)
+	runs := map[string]bool{}
+	for i := 0; i+repeatRun <= len(w); i++ {
+		k := strings.Join(w[i:i+repeatRun], " ")
+		if runs[k] {
+			return true
+		}
+		runs[k] = true
+	}
+	if backToBack(w, 1, 3) || backToBack(w, 3, 2) {
+		return true
+	}
+	sentences := map[string]bool{}
+	for _, s := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(".!?…", r) }) {
+		sw := words(s)
+		if len(sw) < 2 {
+			continue
+		}
+		k := strings.Join(sw, " ")
+		if sentences[k] {
+			return true
+		}
+		sentences[k] = true
+	}
+	return false
+}
+
+// backToBack reports whether w holds a run of at least minLen words that
+// occurs times times in a row.
+func backToBack(w []string, minLen, times int) bool {
+	for n := minLen; n*times <= len(w); n++ {
+		for i := 0; i+n*times <= len(w); i++ {
+			j := 1
+			for j < times && slices.Equal(w[i:i+n], w[i+j*n:i+(j+1)*n]) {
+				j++
+			}
+			if j == times {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// openai-whisper's repetition guard (transcribe.py decode_with_fallback), which
+// whisper.cpp lacks: whisper.cpp fails a decode only on low entropy, and an
+// exact repeat of a whole sentence passes that check. A loop repeats itself,
+// so zlib shrinks it far more than speech.
+const compressionRatioThreshold = 2.4 // compression_ratio_threshold
+
+// fallbackTemperatures are openai-whisper's temperatures after 0
+// (temperature_increment_on_fallback 0.2).
+var fallbackTemperatures = []float32{0.2, 0.4, 0.6, 0.8, 1.0}
+
+// compressionRatio is openai-whisper's compression_ratio (utils.py): the text's
+// UTF-8 length over the length of its zlib compression at the default level.
+func compressionRatio(text string) float64 {
+	if text == "" {
+		return 0
+	}
+	var b bytes.Buffer
+	w := zlib.NewWriter(&b)
+	w.Write([]byte(text))
+	w.Close()
+	return float64(len(text)) / float64(b.Len())
+}
+
+// transcribeAt is one decode with an explicit audio_ctx (0 = full window) and
+// temperature (0 = greedy), without the fallback.
 // Production always goes through Transcribe/audioCtxFor; tests use this to
 // exercise reduced windows directly.
-func (c *Ctx) transcribeAt(pcm []float32, lang, hints string, audioCtx int) (string, error) {
+func (c *Ctx) transcribeAt(pcm []float32, lang, hints string, audioCtx int, temperature float32) (string, error) {
 	if len(pcm) == 0 {
 		return "", nil
 	}
@@ -344,13 +499,15 @@ func (c *Ctx) transcribeAt(pcm []float32, lang, hints string, audioCtx int) (str
 	C.zee_wsp_det_clear()
 	out := C.zee_wsp_transcribe(c.ptr,
 		(*C.float)(unsafe.Pointer(&pcm[0])), C.int(len(pcm)),
-		cLang, cHints, C.int(audioCtx))
-	c.detLang = C.GoString(C.zee_wsp_det_lang_get())
-	c.detProb = float64(C.zee_wsp_det_prob_get())
+		cLang, cHints, C.int(audioCtx), C.float(temperature))
+	detLang := C.GoString(C.zee_wsp_det_lang_get())
+	detProb := float64(C.zee_wsp_det_prob_get())
 	callMu.Unlock()
 	if out == nil {
+		// A failed decode leaves the detection of the last one that worked.
 		return "", fmt.Errorf("whisper: transcribe failed")
 	}
+	c.detLang, c.detProb = detLang, detProb
 	defer C.free(unsafe.Pointer(out))
 	return C.GoString(out), nil
 }

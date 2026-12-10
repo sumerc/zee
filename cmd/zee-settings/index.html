@@ -163,6 +163,8 @@ input[type=number] { width: 72px; text-align: right; }
 .picker > button:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(10,132,255,.18); }
 .picker .note { color: var(--muted); margin-left: 6px; font-size: 12px; }
 .picker > button .grp { color: var(--muted); }
+.picker > button .dot, .picker .opt .name .dot { display: inline-block; vertical-align: -0.5px; margin-right: 7px; }
+.picker .opt:hover .dot, .picker .opt.hi .dot { box-shadow: 0 0 0 1px rgba(255,255,255,.45); }
 .picker > button:disabled { opacity: .55; }
 .hint.pin { color: var(--accent); }
 .picker .menu { display: none; position: fixed; z-index: 10; width: max-content; overflow-x: hidden;
@@ -435,14 +437,15 @@ function picker(box, items, value, pick, opts = {}) {
   const cur = items.find(i => i[0] === value);
   const shown = cur || (opts.placeholder ? null : items[0]);
   const note = t => t ? [el("span", {className: "note", textContent: t})] : [];
+  const dot = c => { if (!c) return []; const d = el("span", {className: "dot"}); d.style.setProperty("--c", c); return [d]; };
   // The chosen entry shows its group first, in grey ("Local · Whisper"), so
   // a model name alone never leaves its provider unclear.
-  const btn = el("button", {}, ...(!shown ? [opts.placeholder] : shown[3] ? [el("span", {className: "grp", textContent: shown[3] + " · "}), shown[1]] : [shown[1]]));
+  const btn = el("button", {}, ...(!shown ? [opts.placeholder] : [...dot(shown[5]), ...(shown[3] ? [el("span", {className: "grp", textContent: shown[3] + " · "}), shown[1]] : [shown[1]])]));
   const menu = el("div", {className: "menu"}), rows = [];
   let group, hi = -1;
   for (const it of items) {
     if (it[3] && it[3] !== group) menu.appendChild(el("div", {className: "group", textContent: group = it[3]}));
-    const o = el("div", {className: "opt" + (it === shown ? " on" : "")}, el("span", {className: "name", textContent: it[1]}), ...(it[4] ? [] : note(it[2])));
+    const o = el("div", {className: "opt" + (it === shown ? " on" : "")}, el("span", {className: "name"}, ...dot(it[5]), it[1]), ...(it[4] ? [] : note(it[2])));
     o.onclick = () => { close(); if (it !== cur) pick(it[0]); };
     if (it[4] === true) { o.classList.add("off"); o.onclick = null; }
     else if (it[4]) { o.classList.add("dl"); o.append(...dlParts(it[4], it[2])); o.onclick = null; }
@@ -586,7 +589,7 @@ function renderMode() {
 
   if (mode === "off") return $("mode_extra").replaceChildren();
   if (mode === "profile") {
-    const pick = picker(el("div", {className: "picker"}), st.profiles.map(p => [p.name, p.name, p.description]), a,
+    const pick = picker(el("div", {className: "picker"}), st.profiles.map(p => [p.name, p.name, p.description, null, null, colorOf(p)]), a,
                         v => save({post_active: v}));
     const p = profileByName(a);
     const edit = el("button", {className: "linkbtn", textContent: "Edit…"});
@@ -1022,7 +1025,8 @@ $("reveal_logs").textContent = /Mac/.test(navigator.platform) ? "Show in Finder"
 $("auto_paste").onchange = e => save({auto_paste: e.target.checked});
 $("auto_start").onchange = e => save({auto_start: e.target.checked});
 
-fetch("/api/state").then(r => r.json()).then(s => { st = s; render(); });
+window.refreshSettings = () => fetch("/api/state").then(r => r.json()).then(s => { st = s; render(); });
+window.refreshSettings();
 </script>
 </body>
 </html>

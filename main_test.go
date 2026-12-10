@@ -469,8 +469,9 @@ func TestFinishTranscriptionHeldBackError(t *testing.T) {
 	}
 }
 
-// TestRecordingPostAuto: with Auto, a recording runs the profile whose
-// applications word is in the focused app, and None when there is none; a
+// TestRecordingPostAuto: at keypress, Auto stays "auto" without reading the
+// focused app; at release, resolvePostAtRelease picks the profile whose
+// applications word matches the focused app, or None when there is no match. A
 // profile picked by hand ignores the app.
 func TestRecordingPostAuto(t *testing.T) {
 	config.SetDir(t.TempDir())
@@ -485,6 +486,16 @@ func TestRecordingPostAuto(t *testing.T) {
 		s.PostTranscribe.Profiles["polish"] = p
 		s.PostTranscribe.Active = posttranscribe.Auto
 	})
+
+	frontmost = func() focus.App {
+		t.Fatal("frontmost called at keypress; Auto must defer until release")
+		return focus.App{}
+	}
+	pt, auto := recordingPost()
+	if pt.Active != posttranscribe.Auto || !auto {
+		t.Fatalf("recordingPost() = %q, auto %v; want %q, true", pt.Active, auto, posttranscribe.Auto)
+	}
+
 	for _, tc := range []struct {
 		app  focus.App
 		want string
@@ -493,13 +504,18 @@ func TestRecordingPostAuto(t *testing.T) {
 		{focus.App{Name: "Ghostty", BundleID: "com.mitchellh.ghostty"}, ""},
 	} {
 		frontmost = func() focus.App { return tc.app }
-		if got, auto := recordingPost(); got.Active != tc.want || !auto {
-			t.Errorf("Auto in %s = %q, auto %v; want %q, auto", tc.app.Name, got.Active, auto, tc.want)
+		if got := resolvePostAtRelease(pt); got.Active != tc.want {
+			t.Errorf("Auto at release in %s = %q; want %q", tc.app.Name, got.Active, tc.want)
 		}
 	}
+
 	config.Update(func(s *config.Settings) { s.PostTranscribe.Active = "clean" })
-	if got, auto := recordingPost(); got.Active != "clean" || auto {
-		t.Errorf("clean picked by hand = %q, auto %v in Ghostty; want clean, not auto", got.Active, auto)
+	got, auto := recordingPost()
+	if got.Active != "clean" || auto {
+		t.Errorf("clean picked by hand = %q, auto %v; want clean, false", got.Active, auto)
+	}
+	if got = resolvePostAtRelease(got); got.Active != "clean" {
+		t.Errorf("resolvePostAtRelease(clean) in Ghostty = %q; want clean", got.Active)
 	}
 }
 

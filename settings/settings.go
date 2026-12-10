@@ -32,15 +32,17 @@ type Request struct {
 }
 
 // Reply is one line zee writes to the window: the settings as they are
-// now. With ID 0 it is the first one, sent when the window opens; else it
-// answers that Request, and Err says why the change was not saved. The
-// answer to a Test holds only Test: it can come after later changes'
-// replies, so its Settings would be old.
+// now. With ID 0 it is the first one, sent when the window opens (or a Show
+// request to bring a hidden window to the front); else it answers that
+// Request, and Err says why the change was not saved. The answer to a Test
+// holds only Test: it can come after later changes' replies, so its Settings
+// would be old.
 type Reply struct {
 	ID       int             `json:"id"`
 	Settings config.Settings `json:"settings"`
 	Err      string          `json:"err,omitempty"`
 	Test     *TestResult     `json:"test,omitempty"`
+	Show     bool            `json:"show,omitempty"`
 }
 
 // Test is the window's Test button: testSample through the profile and model

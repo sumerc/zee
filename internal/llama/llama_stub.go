@@ -20,5 +20,8 @@ func Load(string) (*Model, error) { return nil, errUnavailable }
 // Generate always fails on this platform.
 func (*Model) Generate(string, int) (string, error) { return "", errUnavailable }
 
+// Touch is a no-op on this platform.
+func (*Model) Touch() (pages, cold int) { return 0, 0 }
+
 // Close does nothing on this platform.
 func (*Model) Close() {}

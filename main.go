@@ -360,6 +360,14 @@ func run() {
 		cfg.Model = *modelFlag
 	}
 
+	// Pre-spawn zee-settings hidden before loading any local model, while zee's
+	// RSS is still small: fork() later with Whisper + Gemma resident (~3 GB)
+	// stalls on page-table cloning, and keeping the window warm hidden makes
+	// every tray → Settings… click instant.
+	if !*testFlag && *benchmarkFile == "" && *transcribeFlag == "" {
+		startSettings(true)
+	}
+
 	// Restore saved provider/model or fall back to auto-detection
 	if cfg.Provider != "" {
 		if p, ok := providerByName(cfg.Provider); ok && p.Available() {
@@ -816,21 +824,56 @@ func applyEdit(c settings.Change, run func(*config.Settings)) (config.Settings, 
 	return s, config.Save(s)
 }
 
-// openSettings opens the settings window: zee-settings, next to the zee
-// binary. It is single-instance, so a second open brings the open window to
-// the front. zee owns the settings: the window sends each change on its
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+var (
+	settingsWinMu   sync.Mutex
+	settingsWinID   uint64
+	settingsWinShow func() error
+)
+
+// openSettings reveals the running settings window, or spawns a new one if it
+// is not running yet.
+func openSettings() { startSettings(false) }
+
+// startSettings spawns zee-settings next to the zee binary, or brings the
+// already-running hidden window forward over its open stdin pipe. When hidden
+// is true (pre-spawn at startup), its errors are logged rather than shown in a
+// modal alert until the user first opens the window. zee owns the settings: the window sends each change on its
 // stdout and gets the saved settings back on its stdin (serveSettings).
-// -from-zee makes it quit when zee does: its stdin then closes. -logdir is
-// zee's log folder, which the window cannot know when -logpath or
-// ZEE_LOG_PATH moved it. When it exits with an error (the window cannot
-// start), its stderr tail is logged and shown.
-func openSettings() {
+func startSettings(hidden bool) {
+	settingsWinMu.Lock()
+	show := settingsWinShow
+	settingsWinMu.Unlock()
+	if show != nil {
+		if hidden {
+			return
+		}
+		if err := show(); err == nil {
+			return
+		}
+	}
+
 	exe, err := os.Executable()
 	if err != nil {
-		alert.Warn("Could not open Settings.\n\n" + err.Error())
+		if !hidden {
+			alert.Warn("Could not open Settings.\n\n" + err.Error())
+		}
 		return
 	}
 	args := []string{"-from-zee", "-logdir", log.Dir()}
+	if hidden {
+		args = append(args, "-hidden")
+	}
 	for _, k := range slices.Sorted(maps.Keys(flagPins)) {
 		args = append(args, "-pin", k+"="+flagPins[k])
 	}
@@ -847,14 +890,40 @@ func openSettings() {
 	}
 	if err != nil {
 		log.Errorf("open settings: %v", err)
-		alert.Warn("Could not open Settings.\n\n" + err.Error())
+		if !hidden {
+			alert.Warn("Could not open Settings.\n\n" + err.Error())
+		}
 		return
 	}
+
+	lw := &lockedWriter{w: in}
+	var shown atomic.Bool // the user has seen this window: its errors get an alert
+	shown.Store(!hidden)
+	settingsWinMu.Lock()
+	settingsWinID++
+	id := settingsWinID
+	settingsWinShow = func() error {
+		shown.Store(true)
+		// The settings are read under the writer's lock, so a reply to a
+		// change that serveSettings writes after it is never older than them.
+		lw.mu.Lock()
+		defer lw.mu.Unlock()
+		return json.NewEncoder(lw.w).Encode(settings.Reply{Settings: config.Get(), Show: true})
+	}
+	settingsWinMu.Unlock()
+
 	go func() {
-		if err := serveSettings(out, in, settingsEdits, func(c settings.Change) (config.Settings, error) { return editSettings(c) }, testPost); err != nil {
+		if err := serveSettings(out, lw, settingsEdits, func(c settings.Change) (config.Settings, error) { return editSettings(c) }, testPost); err != nil {
 			log.Errorf("settings window: stopped reading it: %v", err)
-			alert.Warn("Settings closed: zee could not read a change from it (" + err.Error() + "). That change was not saved.")
+			if shown.Load() {
+				alert.Warn("Settings closed: zee could not read a change from it (" + err.Error() + "). That change was not saved.")
+			}
 		}
+		settingsWinMu.Lock()
+		if settingsWinID == id {
+			settingsWinShow = nil
+		}
+		settingsWinMu.Unlock()
 		// Whatever stopped the reading, the window must see zee go: with its
 		// stdin open, its next change would wait for a reply forever. On EOF
 		// it quits. What it still writes is read and dropped, so a write of
@@ -865,7 +934,9 @@ func openSettings() {
 		if err := cmd.Wait(); err != nil {
 			tail := strings.TrimSpace(string(stderr.buf))
 			log.Errorf("settings window: %v: %s", err, tail)
-			alert.Warn("Settings closed with an error.\n\n" + cmp.Or(tail, err.Error()))
+			if shown.Load() {
+				alert.Warn("Settings closed with an error.\n\n" + cmp.Or(tail, err.Error()))
+			}
 		}
 	}()
 }
@@ -1076,13 +1147,17 @@ func runSession(getCapture func() audio.CaptureDevice, sess recSession) {
 	log.Info("recording_device: " + capture.DeviceName())
 	isRecording.Store(true) // already set when the session came from tryStartSession
 	tray.SetRecording(true)
-	// The active post-transcribe profile, top-right; nothing for None.
+	// The active post-transcribe pill, top-right: nothing for None, the profile
+	// name in its colour when fixed, or a quiet "auto" when Auto (swapped to the
+	// resolved profile once PostTranscribing begins).
 	var auto bool
 	sess.Post, auto = recordingPost()
-	overlay.SetTag(sess.Post.Active, tagColor(sess.Post.Active))
-	// With Auto, "auto" sits opposite the profile it picked (or alone, when no
-	// profile matched the app).
-	overlay.SetMode(map[bool]string{true: "auto"}[auto])
+	if auto {
+		overlay.SetTag(posttranscribe.Auto, autoTagColor)
+	} else {
+		overlay.SetTag(sess.Post.Active, tagColor(sess.Post.Active))
+	}
+	overlay.SetMode("")
 	overlay.Show() // every path — hotkey, toggle, tray — funnels through here
 
 	done, err := handleRecording(capture, sess)
@@ -1381,24 +1456,30 @@ func finishTranscription(sess transcriber.Session, clipCh chan clipSave, updates
 	text := result.Text
 	var post log.PostTranscript
 	if closeErr == nil && result.HasText && !result.NoSpeech && cfg.post.Active != "" {
-		post = log.PostTranscript{Profile: cfg.post.Active, Provider: posttranscribe.Provider(cfg.post), Model: posttranscribe.Model(cfg.post)}
-		t := time.Now()
-		overlay.SetState(overlay.PostTranscribing)
-		out, err := posttranscribe.Rewrite(cfg.post, cfg.hints, result.Lang, text)
-		lat.PostTranscribeMs = float64(time.Since(t).Microseconds()) / 1000
-		// cfg.post is the config this recording started with: if the user
-		// has moved off it since, free what this rewrite may have reloaded.
-		posttranscribe.Release(config.Get().PostTranscribe)
-		if err != nil {
-			log.Warnf("post_transcribe: %v", err)
-			tray.SetError("Post-transcribe failed, used the raw transcript: " + err.Error())
-			post.Error = err.Error()
-		} else {
-			log.Info(fmt.Sprintf("post_transcribe: profile=%s provider=%s model=%s ms=%.0f",
-				post.Profile, post.Provider, post.Model, lat.PostTranscribeMs))
-			text = out
-			post.Text = out
+		postCfg := resolvePostAtRelease(cfg.post)
+		if postCfg.Active != "" {
+			if cfg.post.Active == posttranscribe.Auto {
+				overlay.SetTag(postCfg.Active, tagColor(postCfg.Active))
+			}
+			post = log.PostTranscript{Profile: postCfg.Active, Provider: posttranscribe.Provider(postCfg), Model: posttranscribe.Model(postCfg)}
+			t := time.Now()
+			overlay.SetState(overlay.PostTranscribing)
+			out, err := posttranscribe.Rewrite(postCfg, cfg.hints, result.Lang, text)
+			lat.PostTranscribeMs = float64(time.Since(t).Microseconds()) / 1000
+			if err != nil {
+				log.Warnf("post_transcribe: %v", err)
+				tray.SetError("Post-transcribe failed, used the raw transcript: " + err.Error())
+				post.Error = err.Error()
+			} else {
+				log.Info(fmt.Sprintf("post_transcribe: profile=%s provider=%s model=%s ms=%.0f",
+					post.Profile, post.Provider, post.Model, lat.PostTranscribeMs))
+				text = out
+				post.Text = out
+			}
 		}
+		// cfg.post is the config this recording started with: if the user
+		// has moved off it since, free what Warm or Rewrite may have loaded.
+		posttranscribe.Release(config.Get().PostTranscribe)
 	}
 
 	pasted := cfg.autoPaste && pasteAtEnd(cfg, result.HasText, closeErr, skipPaste)
@@ -1529,22 +1610,34 @@ func normalizePost() config.Settings {
 	return config.Get()
 }
 
+// autoTagColor is the quiet grey colour for the top-right "auto" pill while
+// recording and transcribing; once a profile runs, it swaps to that profile's
+// own tag colour.
+const autoTagColor = "#9E9EA6"
+
 // frontmost is focus.Frontmost, a variable so tests can name the app.
 var frontmost = focus.Frontmost
 
-// recordingPost is the post-transcribe config a recording that starts now
-// runs. With Auto it is the profile for the focused app, read now, at the
-// press: switching apps while speaking changes nothing. An unknown profile
-// name acts as None; config.json keeps the name.
+// recordingPost is the post-transcribe config a recording starts with. With
+// Auto it stays "auto" until release (resolvePostAtRelease) so switching apps
+// mid-recording targets the window that actually receives the paste. An unknown
+// profile name acts as None; config.json keeps the name.
 func recordingPost() (pt config.PostTranscribe, auto bool) {
 	pt, _ = posttranscribe.Resolve(config.Get().PostTranscribe)
+	return pt, pt.Active == posttranscribe.Auto
+}
+
+// resolvePostAtRelease resolves Auto against the currently focused app right
+// before post-transcribe runs, so the profile matches the window that receives
+// the paste. A fixed profile or None is returned unchanged.
+func resolvePostAtRelease(pt config.PostTranscribe) config.PostTranscribe {
 	if pt.Active != posttranscribe.Auto {
-		return pt, false
+		return pt
 	}
 	app := frontmost()
 	pt = posttranscribe.ForApp(pt, app.Name, app.BundleID)
 	log.Info(fmt.Sprintf("post_transcribe: auto app=%q profile=%s", app.String(), cmp.Or(pt.Active, "none")))
-	return pt, true
+	return pt
 }
 
 // heldBack reports whether a recording's text is pasted once at the end
