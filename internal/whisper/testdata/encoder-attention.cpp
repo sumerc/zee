@@ -2,6 +2,17 @@
 // synthetic weights and a CPU backend. Only this test opts in to padding.
 #include "whisper.cpp"
 
+static void check_mask(const ggml_tensor * mask, int valid_keys) {
+    const auto masked = ggml_fp32_to_fp16(-INFINITY);
+    std::vector<ggml_fp16_t> data(ggml_nelements(mask));
+    ggml_backend_tensor_get(mask, data.data(), 0, ggml_nbytes(mask));
+    for (int64_t i = 0; i < mask->ne[1]; ++i) {
+        auto row = data.begin() + i*mask->ne[0];
+        GGML_ASSERT(std::all_of(row, row + valid_keys, [](ggml_fp16_t v) { return v == 0; }));
+        GGML_ASSERT(std::all_of(row + valid_keys, row + mask->ne[0], [masked](ggml_fp16_t v) { return v == masked; }));
+    }
+}
+
 int main() {
     constexpr int width = 128;
     constexpr int layers = 2;
@@ -20,13 +31,15 @@ int main() {
     ctx.model.hparams.n_audio_head = 2;
     ctx.model.hparams.n_audio_layer = layers;
 
-    ggml_context_ptr weights { ggml_init({ 5*ggml_tensor_overhead(), nullptr, true }) };
+    ggml_context_ptr weights { ggml_init({ 7*ggml_tensor_overhead(), nullptr, true }) };
     GGML_ASSERT(weights);
     ctx.model.e_pe = ggml_new_tensor_2d(weights.get(), GGML_TYPE_F32, width, aligned);
     auto * scale = ggml_new_tensor_1d(weights.get(), GGML_TYPE_F32, width);
     auto * bias = ggml_new_tensor_1d(weights.get(), GGML_TYPE_F32, width);
     auto * identity = ggml_new_tensor_2d(weights.get(), GGML_TYPE_F32, width, width);
     auto * zero = ggml_new_tensor_2d(weights.get(), GGML_TYPE_F32, width, width);
+    auto * init_input = ggml_new_tensor_2d(weights.get(), GGML_TYPE_F32, unaligned, width);
+    auto * rectangular_mask = ggml_new_tensor_2d(weights.get(), GGML_TYPE_F16, 8, 5);
     ggml_backend_buffer_ptr weights_buffer { ggml_backend_alloc_ctx_tensors(weights.get(), backend.get()) };
     GGML_ASSERT(weights_buffer);
     ggml_backend_buffer_clear(weights_buffer.get(), 0);
@@ -49,6 +62,53 @@ int main() {
     layer.attn_ln_0_b = layer.attn_q_b = layer.attn_v_b = layer.attn_ln_1_b = bias;
     layer.mlp_ln_b = layer.mlp_0_b = layer.mlp_1_b = bias;
     ctx.model.layers_encoder.assign(layers, layer);
+
+    whisper_set_encoder_KQ_mask(rectangular_mask, 3);
+    check_mask(rectangular_mask, 3);
+
+    // Exercise the same encoder initialization that selects the padded path
+    // for real Whisper states. Metal itself reports expected tensor support.
+    const auto original_params = ctx.params;
+    auto check_init = [&](ggml_backend_t primary, bool flash_attn, bool expected) {
+        ctx.params.use_gpu = primary != backend.get();
+        ctx.params.flash_attn = flash_attn;
+        whisper_state initial;
+        initial.backends.push_back(primary);
+        if (ctx.params.use_gpu) {
+            initial.backends.push_back(backend.get());
+        }
+        initial.exp_n_audio_ctx = unaligned;
+        initial.embd_conv = init_input;
+        GGML_ASSERT(whisper_kv_cache_init(initial.kv_pad, primary, ctx.itype, width, 1, aligned));
+        ggml_backend_buffer_ptr buffer { initial.kv_pad.buffer };
+        GGML_ASSERT(whisper_init_encoder(ctx, initial));
+        ggml_backend_sched_ptr schedule { initial.sched_encode.sched };
+        GGML_ASSERT(initial.align_encoder_kv == expected);
+    };
+    check_init(backend.get(), true, false);
+    std::puts("Whisper encoder initialization: CPU padding disabled");
+
+    ggml_backend_ptr metal;
+    if (auto * reg = ggml_backend_reg_by_name("MTL"); reg && ggml_backend_reg_dev_count(reg) > 0) {
+        metal.reset(ggml_backend_dev_init(ggml_backend_reg_dev_get(reg, 0), nullptr));
+    }
+    if (metal) {
+        auto * device = ggml_backend_get_device(metal.get());
+        ggml_context_ptr probe { ggml_init({ 3*ggml_tensor_overhead(), nullptr, true }) };
+        GGML_ASSERT(probe);
+        auto * a = ggml_new_tensor_2d(probe.get(), GGML_TYPE_F16, width, 64);
+        auto * b = ggml_new_tensor_2d(probe.get(), GGML_TYPE_F32, width, 64);
+        auto * matmul = ggml_mul_mat(probe.get(), a, b);
+        GGML_ASSERT(ggml_prec_set_src(matmul, GGML_PREC_BF16, 1));
+        const bool tensor_support = ggml_backend_dev_supports_op(device, matmul);
+        check_init(metal.get(), true, tensor_support);
+        check_init(metal.get(), false, false);
+        std::printf("Whisper encoder initialization: Metal tensor support %s\n",
+                tensor_support ? "enabled" : "disabled");
+    } else {
+        std::puts("Whisper encoder initialization: Metal unavailable, checked CPU fallback");
+    }
+    ctx.params = original_params;
 
     whisper_state state;
     GGML_ASSERT(whisper_kv_cache_init(state.kv_pad, backend.get(), ctx.itype, width, 1, aligned));
@@ -94,16 +154,9 @@ int main() {
         GGML_ASSERT(attention_layers == layers);
         ggml_set_output(attention);
         GGML_ASSERT(ggml_backend_sched_alloc_graph(sched.get(), graph));
-        whisper_set_encoder_KQ_mask(mask);
+        whisper_set_encoder_KQ_mask(mask, frames);
         if (mask) {
-            const auto masked = ggml_fp32_to_fp16(-INFINITY);
-            std::vector<ggml_fp16_t> data(ggml_nelements(mask));
-            ggml_backend_tensor_get(mask, data.data(), 0, ggml_nbytes(mask));
-            for (int i = 0; i < frames; ++i) {
-                auto row = data.begin() + i*expected_keys;
-                GGML_ASSERT(std::all_of(row, row + frames, [](ggml_fp16_t v) { return v == 0; }));
-                GGML_ASSERT(std::all_of(row + frames, row + expected_keys, [masked](ggml_fp16_t v) { return v == masked; }));
-            }
+            check_mask(mask, frames);
         }
         GGML_ASSERT(ggml_backend_sched_graph_compute(sched.get(), graph) == GGML_STATUS_SUCCESS);
         std::vector<float> output(ggml_nelements(attention));

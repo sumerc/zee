@@ -1,5 +1,5 @@
 diff --git a/src/whisper.cpp b/src/whisper.cpp
-index 60d24a3..8432150 100644
+index 60d24a3..3c6bb39 100644
 --- a/src/whisper.cpp
 +++ b/src/whisper.cpp
 @@ -841,6 +841,7 @@ struct whisper_state {
@@ -110,21 +110,37 @@ index 60d24a3..8432150 100644
 
                  cur = ggml_reshape_2d(ctx0, cur, n_state, n_ctx);
              } else {
-@@ -2397,6 +2452,21 @@ static struct ggml_cgraph * whisper_build_graph_cross(
+@@ -2318,6 +2373,14 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
      return gf;
  }
 
-+static void whisper_set_encoder_KQ_mask(ggml_tensor * mask) {
++static bool whisper_init_encoder(whisper_context & wctx, whisper_state & wstate) {
++    wstate.align_encoder_kv = wctx.params.flash_attn &&
++            whisper_backend_metal_has_tensor(wstate.backends[0]);
++
++    return whisper_sched_graph_init(wstate.sched_encode, wstate.backends,
++            [&]() { return whisper_build_graph_encoder(wctx, wstate); });
++}
++
+ // pre-compute cross-attention memory
+ static struct ggml_cgraph * whisper_build_graph_cross(
+         whisper_context & wctx,
+@@ -2397,6 +2460,22 @@ static struct ggml_cgraph * whisper_build_graph_cross(
+     return gf;
+ }
+
++static void whisper_set_encoder_KQ_mask(ggml_tensor * mask, int n_valid_kv) {
 +    if (!mask) {
 +        return;
 +    }
 +
++    GGML_ASSERT(n_valid_kv >= 0 && n_valid_kv <= mask->ne[0]);
 +    const size_t n_ctx_kv = mask->ne[0];
 +    const auto masked = ggml_fp32_to_fp16(-INFINITY);
 +    std::vector<ggml_fp16_t> data(ggml_nelements(mask), 0);
 +    for (int64_t i = 0; i < mask->ne[1]; ++i) {
 +        auto row = data.begin() + i*n_ctx_kv;
-+        std::fill(row + mask->ne[1], row + n_ctx_kv, masked);
++        std::fill(row + n_valid_kv, row + n_ctx_kv, masked);
 +    }
 +    ggml_backend_tensor_set(mask, data.data(), 0, ggml_nbytes(mask));
 +}
@@ -132,7 +148,7 @@ index 60d24a3..8432150 100644
  // evaluate the encoder with the given state
  //
  // given audio recording (more specifically, its log mel spectrogram), runs forward pass of the encoder
-@@ -2506,13 +2576,16 @@ static bool whisper_encode_internal(
+@@ -2506,13 +2585,16 @@ static bool whisper_encode_internal(
      if (!whisper_encode_external(wstate)) {
          auto & sched = wstate.sched_encode.sched;
 
@@ -145,18 +161,22 @@ index 60d24a3..8432150 100644
              return false;
          }
 
-+        whisper_set_encoder_KQ_mask(KQ_mask);
++        whisper_set_encoder_KQ_mask(KQ_mask, n_ctx_enc);
 +
          if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
              return false;
          }
-@@ -3624,6 +3697,9 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
+@@ -3624,12 +3706,7 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
 
      // encoder allocator
      if (!whisper_encode_external(*state)) {
-+        state->align_encoder_kv = ctx->params.flash_attn &&
-+                whisper_backend_metal_has_tensor(state->backends[0]);
-+
-         bool ok = whisper_sched_graph_init(state->sched_encode, state->backends,
-                 [&]() {
-                     return whisper_build_graph_encoder(*ctx, *state);
+-        bool ok = whisper_sched_graph_init(state->sched_encode, state->backends,
+-                [&]() {
+-                    return whisper_build_graph_encoder(*ctx, *state);
+-                });
+-
+-        if (!ok) {
++        if (!whisper_init_encoder(*ctx, *state)) {
+             WHISPER_LOG_ERROR("%s: failed to init encoder allocator\n", __func__);
+             whisper_free_state(state);
+             return nullptr;
