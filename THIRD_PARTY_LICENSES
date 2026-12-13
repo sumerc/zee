@@ -1,9 +1,8 @@
 Third-Party Licenses and Attribution
 =====================================
 
-Zee statically links the components below and bundles/downloads the local
-speech-to-text models below. Their licenses and the required attributions are
-reproduced here.
+Zee statically links the components below, bundles or downloads local
+speech-to-text models, and embeds recorded audio cues.
 
 
 --------------------------------------------------------------------------------
@@ -86,3 +85,14 @@ other modifications were made to the model weights.
 
 "Parakeet", "NeMo", and "NVIDIA" are trademarks of NVIDIA Corporation. Zee is
 not affiliated with, sponsored by, or endorsed by NVIDIA.
+
+
+--------------------------------------------------------------------------------
+4. Keyboard_Tactile_3 by StavSounds — recording start and stop cues
+   https://freesound.org/people/StavSounds/sounds/766633/
+   License: CC0 1.0 Universal
+   https://creativecommons.org/publicdomain/zero/1.0/
+--------------------------------------------------------------------------------
+
+The press and release were trimmed from the high-quality preview, converted
+to mono, faded at the edges and level-adjusted for playback.
