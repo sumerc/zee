@@ -1,0 +1,149 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 60d24a3..c177ed3 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -841,6 +841,7 @@ struct whisper_state {
+
+     // padded buffer for flash-attention
+     whisper_kv_cache kv_pad;
++    bool align_encoder_kv = false;
+
+     whisper_mel mel;
+
+@@ -1353,6 +1354,26 @@ static std::vector<ggml_backend_t> whisper_backend_init(const whisper_context_pa
+     return result;
+ }
+
++static bool whisper_backend_metal_has_tensor(ggml_backend_t backend) {
++    auto * dev = ggml_backend_get_device(backend);
++    auto * reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
++    if (!reg || std::strcmp(ggml_backend_reg_name(reg), "MTL") != 0) {
++        return false;
++    }
++
++    // ggml_metal_supports_mul_mat_src1_prec gates BF16 input precision on
++    // the same has_tensor flag as Flash Attention. Probe without allocating
++    // tensor data or dispatching a matmul.
++    ggml_context_ptr ctx { ggml_init({ 3*ggml_tensor_overhead(), nullptr, true }) };
++    if (!ctx) {
++        return false;
++    }
++    auto * a = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F16, 64, 32);
++    auto * b = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, 64, 32);
++    auto * op = ggml_mul_mat(ctx.get(), a, b);
++    return ggml_prec_set_src(op, GGML_PREC_BF16, 1) && ggml_backend_dev_supports_op(dev, op);
++}
++
+ static bool whisper_backend_supports_buffers(const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_t> & buffers) {
+     for (ggml_backend_buffer_t buffer : buffers) {
+         ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(buffer);
+@@ -2089,7 +2110,8 @@ static struct ggml_cgraph * whisper_build_graph_conv(
+
+ static struct ggml_cgraph * whisper_build_graph_encoder(
+         whisper_context & wctx,
+-          whisper_state & wstate) {
++          whisper_state & wstate,
++            ggml_tensor ** KQ_mask_out = nullptr) {
+     const auto & model   = wctx.model;
+     const auto & hparams = model.hparams;
+
+@@ -2116,6 +2138,39 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+
+     struct ggml_tensor * cur = ggml_view_tensor(ctx0, wstate.embd_conv);
+
++    int n_ctx_kv = n_ctx;
++    struct ggml_tensor * KQ_mask = nullptr;
++
++    // Match ggml_metal_op_flash_attn_ext_use_tensor for 64-wide Whisper
++    // heads. Pad only K/V, never the queries or the audio window. Each
++    // layer shares the mask that excludes the extra keys from softmax.
++    //
++    // Keep short windows on the original kernel. Rounding differences there
++    // can change whether a repeated phrase triggers a full-window retry.
++    constexpr int min_ctx = 768;
++    constexpr int kv_tile = 64;
++    const int n_ctx_aligned = GGML_PAD(n_ctx, kv_tile);
++    if (wstate.align_encoder_kv && n_state_head == 64 && n_ctx >= min_ctx &&
++            n_ctx_aligned != n_ctx && n_ctx_aligned <= int(kv_pad.size)) {
++        n_ctx_kv = n_ctx_aligned;
++        KQ_mask = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_ctx_kv, n_ctx);
++        ggml_set_name(KQ_mask, "encoder_KQ_mask");
++        ggml_set_input(KQ_mask);
++
++        // A shorter window can leave stale values here. Zero the tail once
++        // since even a masked weight times a NaN would poison the result.
++        const size_t offset = size_t(n_ctx)*n_state*sizeof(ggml_fp16_t);
++        const int64_t n_extra = int64_t(n_ctx_kv - n_ctx)*n_state;
++        for (auto * tensor : { kv_pad.k, kv_pad.v }) {
++            auto * tail = ggml_view_1d(ctx0, tensor, n_extra, offset);
++            ggml_build_forward_expand(gf, ggml_fill_inplace(ctx0, tail, 0.0f));
++        }
++    }
++
++    if (KQ_mask_out) {
++        *KQ_mask_out = KQ_mask;
++    }
++
+     const float KQscale = 1.0f/sqrtf(float(n_state_head));
+
+     // ===================================================================
+@@ -2194,19 +2249,19 @@ static struct ggml_cgraph * whisper_build_graph_encoder(
+
+                 struct ggml_tensor * K =
+                     ggml_view_3d(ctx0, kv_pad.k,
+-                            n_state_head, n_ctx, n_head,
++                            n_state_head, n_ctx_kv, n_head,
+                             ggml_element_size(kv_pad.k)*n_state,
+                             ggml_element_size(kv_pad.k)*n_state_head,
+                             0);
+
+                 struct ggml_tensor * V =
+                     ggml_view_3d(ctx0, kv_pad.v,
+-                            n_state_head, n_ctx, n_head,
++                            n_state_head, n_ctx_kv, n_head,
+                             ggml_element_size(kv_pad.v)*n_state,
+                             ggml_element_size(kv_pad.v)*n_state_head,
+                             0);
+
+-                cur = ggml_flash_attn_ext(ctx0, Q, K, V, nullptr, KQscale, 0.0f, 0.0f);
++                cur = ggml_flash_attn_ext(ctx0, Q, K, V, KQ_mask, KQscale, 0.0f, 0.0f);
+
+                 cur = ggml_reshape_2d(ctx0, cur, n_state, n_ctx);
+             } else {
+@@ -2506,13 +2561,25 @@ static bool whisper_encode_internal(
+     if (!whisper_encode_external(wstate)) {
+         auto & sched = wstate.sched_encode.sched;
+
+-        ggml_cgraph * gf = whisper_build_graph_encoder(wctx, wstate);
++        struct ggml_tensor * KQ_mask = nullptr;
++        ggml_cgraph * gf = whisper_build_graph_encoder(wctx, wstate, &KQ_mask);
+
+         if (!ggml_backend_sched_alloc_graph(sched, gf)) {
+             // should never happen as we pre-allocate the memory
+             return false;
+         }
+
++        if (KQ_mask) {
++            const size_t n_ctx_kv = KQ_mask->ne[0];
++            const auto masked = ggml_fp32_to_fp16(-INFINITY);
++            std::vector<ggml_fp16_t> mask(ggml_nelements(KQ_mask), 0);
++            for (int i = 0; i < n_ctx_enc; ++i) {
++                auto row = mask.begin() + i*n_ctx_kv;
++                std::fill(row + n_ctx_enc, row + n_ctx_kv, masked);
++            }
++            ggml_backend_tensor_set(KQ_mask, mask.data(), 0, ggml_nbytes(KQ_mask));
++        }
++
+         if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
+             return false;
+         }
+@@ -3624,6 +3691,9 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
+
+     // encoder allocator
+     if (!whisper_encode_external(*state)) {
++        state->align_encoder_kv = ctx->params.flash_attn && ctx->itype == GGML_TYPE_F16 &&
++                whisper_backend_metal_has_tensor(state->backends[0]);
++
+         bool ok = whisper_sched_graph_init(state->sched_encode, state->backends,
+                 [&]() {
+                     return whisper_build_graph_encoder(*ctx, *state);
