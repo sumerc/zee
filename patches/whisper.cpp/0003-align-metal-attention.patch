@@ -1,5 +1,5 @@
 diff --git a/src/whisper.cpp b/src/whisper.cpp
-index 60d24a3..c177ed3 100644
+index 60d24a3..8432150 100644
 --- a/src/whisper.cpp
 +++ b/src/whisper.cpp
 @@ -841,6 +841,7 @@ struct whisper_state {
@@ -110,7 +110,29 @@ index 60d24a3..c177ed3 100644
 
                  cur = ggml_reshape_2d(ctx0, cur, n_state, n_ctx);
              } else {
-@@ -2506,13 +2561,25 @@ static bool whisper_encode_internal(
+@@ -2397,6 +2452,21 @@ static struct ggml_cgraph * whisper_build_graph_cross(
+     return gf;
+ }
+
++static void whisper_set_encoder_KQ_mask(ggml_tensor * mask) {
++    if (!mask) {
++        return;
++    }
++
++    const size_t n_ctx_kv = mask->ne[0];
++    const auto masked = ggml_fp32_to_fp16(-INFINITY);
++    std::vector<ggml_fp16_t> data(ggml_nelements(mask), 0);
++    for (int64_t i = 0; i < mask->ne[1]; ++i) {
++        auto row = data.begin() + i*n_ctx_kv;
++        std::fill(row + mask->ne[1], row + n_ctx_kv, masked);
++    }
++    ggml_backend_tensor_set(mask, data.data(), 0, ggml_nbytes(mask));
++}
++
+ // evaluate the encoder with the given state
+ //
+ // given audio recording (more specifically, its log mel spectrogram), runs forward pass of the encoder
+@@ -2506,13 +2576,16 @@ static bool whisper_encode_internal(
      if (!whisper_encode_external(wstate)) {
          auto & sched = wstate.sched_encode.sched;
 
@@ -123,25 +145,16 @@ index 60d24a3..c177ed3 100644
              return false;
          }
 
-+        if (KQ_mask) {
-+            const size_t n_ctx_kv = KQ_mask->ne[0];
-+            const auto masked = ggml_fp32_to_fp16(-INFINITY);
-+            std::vector<ggml_fp16_t> mask(ggml_nelements(KQ_mask), 0);
-+            for (int i = 0; i < n_ctx_enc; ++i) {
-+                auto row = mask.begin() + i*n_ctx_kv;
-+                std::fill(row + n_ctx_enc, row + n_ctx_kv, masked);
-+            }
-+            ggml_backend_tensor_set(KQ_mask, mask.data(), 0, ggml_nbytes(KQ_mask));
-+        }
++        whisper_set_encoder_KQ_mask(KQ_mask);
 +
          if (!ggml_graph_compute_helper(sched, gf, n_threads)) {
              return false;
          }
-@@ -3624,6 +3691,9 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
+@@ -3624,6 +3697,9 @@ struct whisper_state * whisper_init_state(whisper_context * ctx) {
 
      // encoder allocator
      if (!whisper_encode_external(*state)) {
-+        state->align_encoder_kv = ctx->params.flash_attn && ctx->itype == GGML_TYPE_F16 &&
++        state->align_encoder_kv = ctx->params.flash_attn &&
 +                whisper_backend_metal_has_tensor(state->backends[0]);
 +
          bool ok = whisper_sched_graph_init(state->sched_encode, state->backends,

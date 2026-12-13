@@ -18,13 +18,16 @@ import (
 // while still passing every build, vet and timing check, so the only way to
 // catch that class of bug is to assert on the words themselves.
 //
-// Skips when the model isn't downloaded, so a fresh checkout never fails.
+// The integration job requires the model. Model-free unit tests can skip.
 func TestTranscribeKnownClips(t *testing.T) {
 	m, ok := localmodel.ByID(localmodel.IDWhisperQ5)
 	if !ok {
 		t.Fatal("whisper model missing from the registry")
 	}
 	if !localmodel.Present(m) {
+		if os.Getenv("ZEE_REQUIRE_WHISPER_MODEL") == "1" {
+			t.Fatalf("Whisper model missing or incomplete at %s", localmodel.Path(m))
+		}
 		t.Skipf("%s not downloaded (run make download-models)", m.ID)
 	}
 
@@ -106,17 +109,16 @@ func TestTranscribeKnownClips(t *testing.T) {
 	})
 }
 
-// loadClip reads a 16 kHz mono WAV as whisper's float32 PCM. A clip that is
-// missing or not in that format skips the test.
+// loadClip reads a checked-in 16 kHz mono WAV as whisper's float32 PCM.
 func loadClip(t *testing.T, path string) []float32 {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Skipf("read: %v", err)
+		t.Fatalf("read %s: %v", path, err)
 	}
 	pcm, err := audio.WAVToPCM(raw)
 	if err != nil {
-		t.Skipf("decode: %v", err)
+		t.Fatalf("decode %s: %v", path, err)
 	}
 	return audio.PCMToF32(pcm)
 }
