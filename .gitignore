@@ -32,3 +32,6 @@ transcribe_log.txt
 # internal experiments, not part of the shipped repo
 hypo-eval/
 review-improve-whisper-auto-latency.md
+
+# Written by make *-lib (see pin_header in the Makefile)
+internal/*/pin_gen.h

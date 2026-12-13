@@ -6,7 +6,7 @@ before:
     # build links them (darwin/arm64 only; no-op elsewhere). whisper-lib and
     # llama-lib both depend on parakeet-lib, which builds the shared ggml.
     - git submodule update --init --recursive
-    - make whisper-lib llama-lib
+    - make libs
     - packaging/mkicns.sh packaging/appicon.png
 
 builds:

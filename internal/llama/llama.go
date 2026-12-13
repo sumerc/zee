@@ -10,10 +10,12 @@
 package llama
 
 /*
-// The ZEE_*_BASE define only keys go's build cache to the pin: the cache does
-// not see changes to the C headers included here ("go help cache"), so after a
-// bump it would reuse objects compiled against the old headers. TestCgoPins
-// keeps it equal to the Makefile's pin.
+// go's build cache does not see the C headers included here or the archives
+// linked below ("go help cache"). make *-lib writes pin_gen.h next to this
+// file, keyed on the engine's pins, patches, flags, headers and archives, and
+// go hashes every header in the package directory, so this package
+// recompiles exactly when one of those moves. The ZEE_*_BASE define keys the
+// cache to the pin as well; TestCgoPins keeps it equal to the Makefile's pin.
 #cgo CFLAGS: -DZEE_LLAMA_BASE=b1b770d90d94cad9e9ea5b993bdbc383a522fb28
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/llama.cpp/include
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/parakeet.cpp/build-release/ggml-prefix/include
@@ -32,6 +34,7 @@ package llama
 #include <sys/stat.h>
 #include <unistd.h>
 #include "llama.h"
+#include "pin_gen.h"
 
 static void zee_llama_quiet(enum ggml_log_level level, const char *text, void *user) {
 	(void)level; (void)text; (void)user;

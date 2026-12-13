@@ -12,10 +12,12 @@
 package parakeet
 
 /*
-// The ZEE_*_BASE define only keys go's build cache to the pin: the cache does
-// not see changes to the C headers included here ("go help cache"), so after a
-// bump it would reuse objects compiled against the old headers. TestCgoPins
-// keeps it equal to the Makefile's pin.
+// go's build cache does not see the C headers included here or the archives
+// linked below ("go help cache"). make *-lib writes pin_gen.h next to this
+// file, keyed on the engine's pins, patches, flags, headers and archives, and
+// go hashes every header in the package directory, so this package
+// recompiles exactly when one of those moves. The ZEE_*_BASE define keys the
+// cache to the pin as well; TestCgoPins keeps it equal to the Makefile's pin.
 #cgo CFLAGS: -DZEE_PARAKEET_BASE=01abde80dd018570f7590bf59fcb46a495e8c0c2
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/parakeet.cpp/include
 #cgo LDFLAGS: ${SRCDIR}/../../third_party/parakeet.cpp/build-release/libparakeet.a
@@ -27,6 +29,7 @@ package parakeet
 #cgo LDFLAGS: -lc++ -lm -framework Accelerate -framework Metal -framework MetalKit -framework Foundation
 #include <stdlib.h>
 #include "parakeet_capi.h"
+#include "pin_gen.h"
 
 // ggml logs backend/pipeline chatter to stderr by default (~90 lines per
 // Metal run). Route it to a no-op. Declared here (not via ggml.h, which isn't

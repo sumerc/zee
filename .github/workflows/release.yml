@@ -30,6 +30,19 @@ jobs:
         with:
           go-version: '1.26'
 
+      # The C++ engine archives (parakeet, ggml, whisper, llama). The Makefile
+      # keys each entry by content and uses one only on an exact match, so the
+      # restore-keys fallback is safe: it only saves a rebuild of what did not
+      # change. The runner image is in the key so a toolchain update saves anew
+      # (ImageVersion is a runner variable, not in the env context).
+      - run: echo "IMAGE_VERSION=$ImageVersion" >> "$GITHUB_ENV"
+      - name: Cache engine archives
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/zee-libs
+          key: zee-libs-${{ runner.os }}-${{ runner.arch }}-${{ env.IMAGE_VERSION }}-${{ hashFiles('Makefile', 'patches/**') }}
+          restore-keys: zee-libs-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Unit tests
         run: make test
 
@@ -44,6 +57,19 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26'
+
+      # The C++ engine archives (parakeet, ggml, whisper, llama). The Makefile
+      # keys each entry by content and uses one only on an exact match, so the
+      # restore-keys fallback is safe: it only saves a rebuild of what did not
+      # change. The runner image is in the key so a toolchain update saves anew
+      # (ImageVersion is a runner variable, not in the env context).
+      - run: echo "IMAGE_VERSION=$ImageVersion" >> "$GITHUB_ENV"
+      - name: Cache engine archives
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/zee-libs
+          key: zee-libs-${{ runner.os }}-${{ runner.arch }}-${{ env.IMAGE_VERSION }}-${{ hashFiles('Makefile', 'patches/**') }}
+          restore-keys: zee-libs-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Integration tests
         env:
@@ -63,6 +89,19 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26'
+
+      # The C++ engine archives (parakeet, ggml, whisper, llama). The Makefile
+      # keys each entry by content and uses one only on an exact match, so the
+      # restore-keys fallback is safe: it only saves a rebuild of what did not
+      # change. The runner image is in the key so a toolchain update saves anew
+      # (ImageVersion is a runner variable, not in the env context).
+      - run: echo "IMAGE_VERSION=$ImageVersion" >> "$GITHUB_ENV"
+      - name: Cache engine archives
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/zee-libs
+          key: zee-libs-${{ runner.os }}-${{ runner.arch }}-${{ env.IMAGE_VERSION }}-${{ hashFiles('Makefile', 'patches/**') }}
+          restore-keys: zee-libs-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
