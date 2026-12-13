@@ -1,4 +1,4 @@
-.PHONY: build build-linux-amd64 build-linux-arm64 test test-integration benchmark bench-local bench-save clean bump-version release icns app parakeet-lib whisper-lib llama-lib download-models manifest model-release
+.PHONY: build build-linux-amd64 build-linux-arm64 test test-whisper-encoder-attention test-integration benchmark bench-local bench-save clean bump-version release icns app parakeet-lib whisper-lib llama-lib download-models manifest model-release
 
 # --match 'v*' keeps model-release tags (models-vN) out of the app version.
 VERSION ?= $(shell git describe --tags --match 'v*' --always --dirty 2>/dev/null || echo "dev")
@@ -254,6 +254,20 @@ build-linux-arm64:
 test: whisper-lib llama-lib
 	$(CGO_ENV) go test -race -v ./...
 
+ifeq ($(HOST),darwin/arm64)
+test: test-whisper-encoder-attention
+
+test-whisper-encoder-attention: whisper-lib
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	$(CXX) -std=c++17 -O2 -mmacosx-version-min=$(MACOS_MIN) -DWHISPER_VERSION='"test"' \
+		-I"$(WHISPER_DIR)/src" -I"$(WHISPER_DIR)/include" -I"$(GGML_PREFIX)/include" \
+		internal/whisper/testdata/encoder-attention.cpp "$(WHISPER_LIB)" \
+		-L"$(GGML_PREFIX)/lib" -lggml -lggml-cpu -lggml-blas -lggml-metal -lggml-base \
+		-framework Accelerate -framework Metal -framework MetalKit -framework Foundation \
+		-o "$$tmp/encoder-attention"; \
+	"$$tmp/encoder-attention"
+endif
+
 benchmark: build
 	@test -n "$(WAV)" || (echo "Usage: make benchmark WAV=file.wav [RUNS=5]" && exit 1)
 	@if [ -f .env ]; then export $$(grep -v '^#' .env | xargs); fi; \
@@ -304,6 +318,7 @@ bench-save: whisper-lib download-models
 	@echo "appended a baseline block to $(BENCH_FILE)"
 
 test-integration: whisper-lib llama-lib
+	ZEE_MODELS_DIR="$${ZEE_MODELS_DIR:-$(MODELS_DEV_DIR)}" $(CGO_ENV) go test -race -v -count=1 -run '^TestTranscribeKnownClips$$' ./internal/whisper
 	@tmp=$$(mktemp -d) && \
 	$(CGO_ENV) go build -o "$$tmp/zee-test-bin" . && \
 	ZEE_TEST_BIN="$$tmp/zee-test-bin" $(CGO_ENV) go test -race -tags integration -v -timeout 600s -count=1 ./test/ ; \
