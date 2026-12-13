@@ -13,10 +13,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Build & Run
 
 ```bash
-make build                            # build binary
+make build                            # build zee + zee-settings (stripped; DEBUG=1 keeps DWARF)
 make app                              # build macOS DMG (binary + icns + .app bundle)
 GROQ_API_KEY=xxx ./zee                # run (hold Option+Space to record)
 ```
+
+`make libs` builds the C++ engine archives (parakeet + ggml, whisper, llama). They are
+cached by content in `ZEE_LIB_CACHE` (default `~/Library/Caches/zee-libs`), so a new
+worktree restores them instead of compiling; `brew install ninja ccache` speeds up a
+real rebuild. Each `*-lib` writes a gitignored `internal/<engine>/pin_gen.h` that keys
+go's build cache to that engine's archives, so an engine change recompiles only the
+packages that link it.
 
 ## Install
 

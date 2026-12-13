@@ -38,9 +38,9 @@ func ggmlBase(t *testing.T) string { return makeVar(t, "GGML_BASE") }
 // TestCgoPins checks the ZEE_*_BASE define in each cgo wrapper matches the
 // engine pin in the Makefile. The define is there so go's build cache, which
 // does not see the C headers, recompiles the wrapper when the engine moves
-// under a plain go build/test/run (make adds every pin to CGO_CFLAGS itself);
-// a stale define links a wrapper built against the old headers (for llama.cpp
-// that broke context creation). Every pin is read from the Makefile, a file
+// (make's pin_gen.h does the same for patches, sources and archives); a stale
+// define links a wrapper built against the old headers (for llama.cpp that
+// broke context creation). Every pin is read from the Makefile, a file
 // go's test cache tracks, so a cached PASS cannot replay after a pin moves.
 func TestCgoPins(t *testing.T) {
 	for _, c := range []struct{ file, define, pin string }{
