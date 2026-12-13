@@ -1,6 +1,7 @@
 package audio
 
 import (
+	_ "embed"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -161,15 +162,15 @@ type CaptureDevice interface {
 	DeviceName() string
 }
 
-// --- Feedback tones (record start/end, error, denied) ---
+// --- Feedback sounds (record start/end, error, denied) ---
 //
 // This file owns the platform-neutral half: the public API, the enable guard,
-// and tone synthesis. Each platform file provides exactly two backend hooks,
+// and sample preparation. Each platform file provides exactly two backend hooks,
 // initSound() and playOne(sound), so the guard logic lives here once instead
 // of per platform. Playback is independent of capture on every OS (darwin:
 // AVAudioPlayer, linux: PulseAudio) — it never touches the capture device.
 
-// sound identifies a tone; it indexes the canonical sample table below.
+// sound indexes the shared sample table below.
 type sound int
 
 const (
@@ -180,10 +181,8 @@ const (
 	numSounds // count sentinel; sizes the sample table
 )
 
-// samples is the canonical tone table: 16-bit mono PCM, synthesized once by
-// buildSamples. Each platform's playback adapts these to its own format
-// (darwin: in-memory WAV bytes; linux: stereo stream) — so the tone data and
-// synthesis live here once, never per OS.
+// buildSamples prepares mono PCM once. Each backend adapts it for playback
+// (darwin: in-memory WAV bytes, linux: stereo stream).
 var samples [numSounds][]int16
 
 // disabled is set once at startup (or by tests) but read from recording
@@ -214,16 +213,6 @@ func play(s sound) {
 
 const (
 	beepSampleRate = 44100
-
-	// Start beep: high pitch, short
-	startFreq   = 1200
-	startVolume = 0.5
-	startDecay  = 60
-
-	// End beep: medium pitch, slightly longer
-	endFreq   = 900
-	endVolume = 0.5
-	endDecay  = 40
 
 	// Error beep: low pitch double-beep
 	errorFreq   = 350
@@ -260,11 +249,26 @@ func generateDoubleBeep(freq, beepDur, gapDur, volume, decay float64) []int16 {
 	return out
 }
 
-// buildSamples synthesizes the canonical tone table. Durations are shared
-// across platforms so the feedback sounds are identical on every OS.
+// Press and release from one tactile keystroke, mono S16LE at beepSampleRate.
+// See THIRD_PARTY_LICENSES for the recording source.
+//
+//go:embed key_press.pcm
+var keyPress []byte
+
+//go:embed key_release.pcm
+var keyRelease []byte
+
+func decodePCM16LE(pcm []byte) []int16 {
+	buf := make([]int16, len(pcm)/2)
+	for i := range buf {
+		buf[i] = int16(binary.LittleEndian.Uint16(pcm[i*2:]))
+	}
+	return buf
+}
+
 func buildSamples() {
-	samples[startSound] = generateTick(startFreq, 0.2, startVolume, startDecay)
-	samples[endSound] = generateTick(endFreq, 0.2, endVolume, endDecay)
+	samples[startSound] = decodePCM16LE(keyPress)
+	samples[endSound] = decodePCM16LE(keyRelease)
 	samples[errorSound] = generateDoubleBeep(errorFreq, 0.08, 0.05, errorVolume, errorDecay)
 	samples[deniedSound] = generateTick(deniedFreq, 0.12, deniedVolume, deniedDecay)
 }

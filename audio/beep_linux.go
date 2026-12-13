@@ -35,7 +35,10 @@ func playSamples(mono []int16) {
 			n += 2
 			pos++
 		}
-		return n, nil
+		// A short click can end inside PulseAudio's first request. Fill
+		// the rest with silence so the stream starts before EndOfData.
+		clear(buf[n:])
+		return len(buf), nil
 	})
 	stream, err := c.NewPlayback(reader,
 		pulse.PlaybackStereo,

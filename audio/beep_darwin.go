@@ -19,9 +19,8 @@ import (
 // init, keep warm, or serialize against capture (deviceMu guards capture
 // only). App-managed malgo playback was tried both ways and lost: reinit-per-
 // tone stalled the run loop 100–600ms (audibly late end-beep, delayed hotkey
-// events), a kept-warm device intermittently went silent. Tones are still
-// synthesized by buildSamples (the single source of truth) and handed to the
-// OS as in-memory WAV bytes at startup.
+// events), a kept-warm device intermittently went silent. The OS receives
+// all feedback sounds as in-memory WAV bytes at startup.
 func initSound() {
 	buildSamples()
 	for s := startSound; s < numSounds; s++ {
