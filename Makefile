@@ -77,7 +77,8 @@ endif
 # key hashes everything its archives are built from: the pins, the full
 # `git diff` of each checkout (patches and hand edits alike), the cmake flags
 # and the toolchain. A checkout with untracked source files bypasses the cache
-# (git diff does not show them). Override the location with ZEE_LIB_CACHE=.
+# (git diff does not show them). Override the location with ZEE_LIB_CACHE=;
+# an empty ZEE_LIB_CACHE= turns the cache off.
 ifeq ($(shell uname),Darwin)
 ZEE_LIB_CACHE ?= $(HOME)/Library/Caches/zee-libs
 else
@@ -152,8 +153,9 @@ src_diff = git -C $(1) update-index -q --refresh >/dev/null 2>&1; git -C $(1) di
 # holds archives built with stale flags.
 lib_cached = \
 	b=$(3); \
+	[ -n "$(ZEE_LIB_CACHE)" ] || key=; \
 	if [ -n "$$key" ]; then \
-	  key=$$(printf '%s\n' "$$key" '$(4)' '$(6)' | shasum -a 256 | cut -c1-64); \
+	  key=$$(printf '%s\n' "$$key" '$(4)' '$(6)' '$(7)' | shasum -a 256 | cut -c1-64); \
 	  untracked=$$(for d in $(2); do git -C $$d ls-files --others --exclude-standard; done); \
 	  if [ -n "$$untracked" ]; then \
 	    echo "==> $(1): untracked files in the checkout, archive cache bypassed:"; echo "$$untracked" | head -5; key=; \
@@ -180,8 +182,9 @@ lib_cached = \
 	  $(6) || exit 1; \
 	  $(7) \
 	  if [ -n "$$key" ]; then \
-	    mkdir -p "$(ZEE_LIB_CACHE)" && t=$$(mktemp "$(ZEE_LIB_CACHE)/.tmp.XXXXXX") && \
-	    (cd $$b && tar -cf - $(4)) > "$$t" && mv -f "$$t" "$$e" && echo "$$key" > $$b/.zee-cache-key || { rm -f "$$t"; exit 1; }; \
+	    if mkdir -p "$(ZEE_LIB_CACHE)" && t=$$(mktemp "$(ZEE_LIB_CACHE)/.tmp.XXXXXX") && \
+	      (cd $$b && tar -cf - $(4)) > "$$t" && mv -f "$$t" "$$e"; then echo "$$key" > $$b/.zee-cache-key; \
+	    else echo "==> $(1): warning: could not store the archives in $(ZEE_LIB_CACHE)"; rm -f "$$t"; fi; \
 	    find "$(ZEE_LIB_CACHE)" -name '*.tar' -mtime +30 -delete; \
 	    find "$(ZEE_LIB_CACHE)" -name '.tmp.*' -mmin +60 -delete; \
 	  fi; \
