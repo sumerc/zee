@@ -30,6 +30,9 @@ package parakeet
 #cgo LDFLAGS: -lc++ -lm -framework Accelerate -framework Metal -framework MetalKit -framework Foundation
 #include <stdlib.h>
 #include "parakeet_capi.h"
+#if !__has_include("pin_gen.h")
+#error "pin_gen.h is missing: run make libs (it builds the engines and writes it)"
+#endif
 #include "pin_gen.h"
 
 void zee_parakeet_shutdown_backend(void);

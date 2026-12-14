@@ -24,7 +24,9 @@ func makeVar(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatalf("read Makefile: %v", err)
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	// Join backslash-continued lines, so a multi-line value reads whole.
+	text := strings.ReplaceAll(string(b), "\\\n", " ")
+	for _, line := range strings.Split(text, "\n") {
 		if v, ok := strings.CutPrefix(line, name+" "); ok {
 			return strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(v), ":="))
 		}
@@ -42,19 +44,41 @@ func ggmlBase(t *testing.T) string { return makeVar(t, "GGML_BASE") }
 // define links a wrapper built against the old headers (for llama.cpp that
 // broke context creation). Every pin is read from the Makefile, a file
 // go's test cache tracks, so a cached PASS cannot replay after a pin moves.
+//
+// It also checks what make's pin_gen.h relies on: each wrapper includes it, and
+// every archive the wrapper links is one whose SHA-256 make puts in it (the
+// engine's own archive or one of GGML_ARCHIVES). An archive linked but not
+// hashed would let a rebuilt archive link with stale cached cgo objects.
 func TestCgoPins(t *testing.T) {
-	for _, c := range []struct{ file, define, pin string }{
-		{"whisper.go", "ZEE_WHISPER_BASE", "WHISPER_BASE"},
-		{"../llama/llama.go", "ZEE_LLAMA_BASE", "LLAMA_BASE"},
-		{"../parakeet/parakeet.go", "ZEE_PARAKEET_BASE", "PARAKEET_BASE"},
+	ggml := map[string]bool{}
+	for _, a := range strings.Fields(makeVar(t, "GGML_ARCHIVES")) {
+		ggml["third_party/parakeet.cpp/build-release/"+a] = true
+	}
+	for _, c := range []struct{ file, define, pin, archive string }{
+		{"whisper.go", "ZEE_WHISPER_BASE", "WHISPER_BASE", "third_party/whisper.cpp/build-release/src/libwhisper.a"},
+		{"../llama/llama.go", "ZEE_LLAMA_BASE", "LLAMA_BASE", "third_party/llama.cpp/build-release/src/libllama.a"},
+		{"../parakeet/parakeet.go", "ZEE_PARAKEET_BASE", "PARAKEET_BASE", "third_party/parakeet.cpp/build-release/libparakeet.a"},
 	} {
 		want := makeVar(t, c.pin)
 		b, err := os.ReadFile(c.file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(b), "-D"+c.define+"="+want+"\n") {
+		src := string(b)
+		if !strings.Contains(src, "-D"+c.define+"="+want+"\n") {
 			t.Errorf("%s: set `#cgo CFLAGS: -D%s=%s` (%s in the Makefile)", c.file, c.define, want, c.pin)
+		}
+		if !strings.Contains(src, `#include "pin_gen.h"`) {
+			t.Errorf("%s: must #include \"pin_gen.h\" so go's cache sees engine changes", c.file)
+		}
+		for _, line := range strings.Split(src, "\n") {
+			lib, ok := strings.CutPrefix(line, "#cgo LDFLAGS: ${SRCDIR}/../../")
+			if !ok || !strings.HasSuffix(lib, ".a") {
+				continue
+			}
+			if lib != c.archive && !ggml[lib] {
+				t.Errorf("%s links %s, which make does not hash into pin_gen.h (add it to GGML_ARCHIVES or pin_header)", c.file, lib)
+			}
 		}
 	}
 }
