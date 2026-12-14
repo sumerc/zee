@@ -180,6 +180,7 @@ lib_cached = \
 	    eval cmake $$cfg && echo "$$cfg $$pin" > $$b/.zee-configure || exit 1; \
 	  fi; \
 	  $(6) || exit 1; \
+	  (cd $$b && ls $(4) >/dev/null) || { echo "==> $(1): the build did not produce $(4)"; exit 1; }; \
 	  $(7) \
 	  if [ -n "$$key" ]; then \
 	    if mkdir -p "$(ZEE_LIB_CACHE)" && t=$$(mktemp "$(ZEE_LIB_CACHE)/.tmp.XXXXXX") && \
