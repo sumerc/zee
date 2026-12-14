@@ -124,13 +124,13 @@ GGML_ID       := $(PARAKEET_BUILD)/.zee-ggml-id
 LLAMA_LIB     := $(LLAMA_DIR)/build-release/src/libllama.a
 
 # Shell: print the inputs every engine shares (toolchain + deploy target),
-# including the environment variables cmake and the compilers read. The
-# compilers are asked for arm64, the arch CMAKE_ARCH builds, so a Rosetta shell
-# gets the same key as a native one.
-toolchain_id = printf '%s\n' "$(MACOS_MIN)" "$$(xcrun --show-sdk-version)" \
-	  "$$CC" "$$CXX" "$$CFLAGS" "$$CXXFLAGS" "$$LDFLAGS" "$$CPPFLAGS" "$$SDKROOT" "$$ASM" "$$ASMFLAGS" \
-	  "$$CPATH" "$$C_INCLUDE_PATH" "$$CPLUS_INCLUDE_PATH" "$$OBJC_INCLUDE_PATH" "$$LIBRARY_PATH" \
-	  "$$CMAKE_TOOLCHAIN_FILE" "$$CMAKE_C_COMPILER_LAUNCHER" "$$CMAKE_CXX_COMPILER_LAUNCHER"; \
+# including every environment variable cmake or the compilers read: by pattern,
+# so a whole class is keyed (CMAKE_*, *FLAGS, *_ROOT, *INCLUDE_PATH, …), not
+# a list that misses one (make's and go's own flags excepted). The compilers are asked for arm64, the arch
+# CMAKE_ARCH builds, so a Rosetta shell gets the same key as a native one.
+toolchain_id = echo "$(MACOS_MIN) $$(xcrun --show-sdk-version)"; \
+	env | grep -E '^(CMAKE_[A-Z_]*|[A-Za-z0-9_]*_ROOT|CC|CXX|ASM|[A-Z]*FLAGS|CPATH|[A-Z_]*INCLUDE_PATH|LIBRARY_PATH|SDKROOT|DEVELOPER_DIR|MACOSX_DEPLOYMENT_TARGET)=' \
+	  | grep -vE '^(MAKEFLAGS|MFLAGS|GOFLAGS)=' | LC_ALL=C sort; \
 	cat "$$CMAKE_TOOLCHAIN_FILE" 2>/dev/null; \
 	"$${CC:-cc}" -arch arm64 --version; "$${CXX:-c++}" -arch arm64 --version; cmake --version | head -1
 
