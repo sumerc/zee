@@ -37,6 +37,9 @@ package whisper
 #include <sys/mman.h>
 #include <unistd.h>
 #include "whisper.h"
+#if !__has_include("pin_gen.h")
+#error "pin_gen.h is missing: run make libs (it builds the engines and writes it)"
+#endif
 #include "pin_gen.h"
 
 // ggml and whisper both log backend/pipeline chatter to stderr by default.

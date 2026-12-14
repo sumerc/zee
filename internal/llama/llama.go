@@ -34,6 +34,9 @@ package llama
 #include <sys/stat.h>
 #include <unistd.h>
 #include "llama.h"
+#if !__has_include("pin_gen.h")
+#error "pin_gen.h is missing: run make libs (it builds the engines and writes it)"
+#endif
 #include "pin_gen.h"
 
 static void zee_llama_quiet(enum ggml_log_level level, const char *text, void *user) {
