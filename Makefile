@@ -114,7 +114,7 @@ LLAMA_CFG    := -S $(LLAMA_DIR) -B $(LLAMA_DIR)/build-release $(CMAKE_TOOLS) $(L
 # Refresh ggml-prefix (what whisper and llama compile against) only when a
 # parakeet or ggml archive was rebuilt: cmake --install re-runs ranlib on every
 # installed archive, which would make whisper and llama recompile for nothing.
-PARAKEET_INSTALL = if [ ! -f $$b/.zee-installed ] || [ -n "$$(cd $$b && find libparakeet.a $(GGML_ARCHIVES) -newer .zee-installed)" ]; then \
+PARAKEET_INSTALL = if [ ! -f $$b/.zee-installed ] || [ ! -d $$b/ggml-prefix ] || [ -n "$$(cd $$b && find libparakeet.a $(GGML_ARCHIVES) -newer .zee-installed)" ]; then \
 	  cmake --install $$b >/dev/null && touch $$b/.zee-installed || exit 1; \
 	fi;
 GGML_LINKED   := $(addprefix $(PARAKEET_BUILD)/,$(GGML_ARCHIVES))
