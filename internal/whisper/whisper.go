@@ -14,12 +14,12 @@
 package whisper
 
 /*
-// The ZEE_*_BASE define only keys go's build cache to the pin: the cache does
-// not see changes to the C headers included here ("go help cache"), so after a
-// bump it would reuse objects compiled against the old headers. TestCgoPins
-// keeps it equal to the Makefile's pin. make also keys the cache to every pin
-// and to the patch sets (ZEE_PINS); outside make, a patches/whisper.cpp change
-// to whisper.h alone is not covered: build once with -a.
+// go's build cache does not see the C headers included here or the archives
+// linked below ("go help cache"). make *-lib writes pin_gen.h next to this
+// file, keyed on the engine's pins, patches, flags, headers and archives, and
+// go hashes every header in the package directory, so this package
+// recompiles exactly when one of those moves. The ZEE_*_BASE define keys the
+// cache to the pin as well; TestCgoPins keeps it equal to the Makefile's pin.
 #cgo CFLAGS: -DZEE_WHISPER_BASE=96ec4d9823e9d0211944172da35f9f29134af990
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/whisper.cpp/include
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/parakeet.cpp/build-release/ggml-prefix/include
@@ -37,6 +37,10 @@ package whisper
 #include <sys/mman.h>
 #include <unistd.h>
 #include "whisper.h"
+#if !__has_include("pin_gen.h")
+#error "pin_gen.h is missing: run make libs (it builds the engines and writes it)"
+#endif
+#include "pin_gen.h"
 
 // ggml and whisper both log backend/pipeline chatter to stderr by default.
 // Route both to a no-op. whisper.h already pulls in ggml.h, so ggml_log_set and

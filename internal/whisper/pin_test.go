@@ -20,11 +20,7 @@ const ggmlPath = "third_party/parakeet.cpp/third_party/ggml"
 // makeVar reads a pin such as GGML_BASE from the Makefile, the single source
 // of truth for which engine commits zee builds.
 func makeVar(t *testing.T, name string) string {
-	b, err := os.ReadFile("../../Makefile")
-	if err != nil {
-		t.Fatalf("read Makefile: %v", err)
-	}
-	for _, line := range strings.Split(string(b), "\n") {
+	for _, line := range makefileLines(t) {
 		if v, ok := strings.CutPrefix(line, name+" "); ok {
 			return strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(v), ":="))
 		}
@@ -33,28 +29,100 @@ func makeVar(t *testing.T, name string) string {
 	return ""
 }
 
+// makefileLines returns the Makefile's lines with backslash-continued lines
+// joined, so a multi-line value or recipe line reads whole.
+func makefileLines(t *testing.T) []string {
+	b, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatalf("read Makefile: %v", err)
+	}
+	return strings.Split(strings.ReplaceAll(string(b), "\\\n", " "), "\n")
+}
+
+// hashedInputs returns the files make hashes into <pkg>/pin_gen.h: the
+// arguments of its pin_header call (archives and header globs), with $(VAR)s
+// expanded from the Makefile and repo-relative.
+func hashedInputs(t *testing.T, pkg string) map[string]bool {
+	call := "$(call pin_header," + pkg + ","
+	for _, line := range makefileLines(t) {
+		_, args, ok := strings.Cut(line, call)
+		if !ok {
+			continue
+		}
+		args = strings.TrimSuffix(strings.TrimSpace(args), ")") // the call ends its line
+		out := map[string]bool{}
+		for _, f := range strings.Fields(expand(t, args)) {
+			out[strings.TrimPrefix(f, "./")] = true
+		}
+		return out
+	}
+	t.Fatalf("no %s...) in the Makefile", call)
+	return nil
+}
+
+// expand replaces each $(VAR) with its Makefile value until none is left.
+// GGML_LINKED, an $(addprefix), is spelled out from GGML_ARCHIVES.
+func expand(t *testing.T, s string) string {
+	for i := 0; i < 100 && strings.Contains(s, "$("); i++ {
+		start := strings.Index(s, "$(")
+		end := strings.Index(s[start:], ")")
+		name := s[start+2 : start+end]
+		var v string
+		switch name {
+		case "CURDIR": // make's own; the paths compared here are repo-relative
+			v = "."
+		case "GGML_LINKED":
+			for _, a := range strings.Fields(makeVar(t, "GGML_ARCHIVES")) {
+				v += " $(PARAKEET_BUILD)/" + a
+			}
+		default:
+			v = makeVar(t, name)
+		}
+		s = s[:start] + v + s[start+end+1:]
+	}
+	return s
+}
+
 func ggmlBase(t *testing.T) string { return makeVar(t, "GGML_BASE") }
 
 // TestCgoPins checks the ZEE_*_BASE define in each cgo wrapper matches the
 // engine pin in the Makefile. The define is there so go's build cache, which
 // does not see the C headers, recompiles the wrapper when the engine moves
-// under a plain go build/test/run (make adds every pin to CGO_CFLAGS itself);
-// a stale define links a wrapper built against the old headers (for llama.cpp
-// that broke context creation). Every pin is read from the Makefile, a file
+// (make's pin_gen.h does the same for patches, sources and archives); a stale
+// define links a wrapper built against the old headers (for llama.cpp that
+// broke context creation). Every pin is read from the Makefile, a file
 // go's test cache tracks, so a cached PASS cannot replay after a pin moves.
+//
+// It also checks what make's pin_gen.h relies on: each wrapper includes it, and
+// every archive it links and every -I directory it compiles against is hashed
+// into it by the package's pin_header call in the Makefile. An input not
+// hashed would let a changed archive or header reuse stale cached cgo objects.
 func TestCgoPins(t *testing.T) {
-	for _, c := range []struct{ file, define, pin string }{
-		{"whisper.go", "ZEE_WHISPER_BASE", "WHISPER_BASE"},
-		{"../llama/llama.go", "ZEE_LLAMA_BASE", "LLAMA_BASE"},
-		{"../parakeet/parakeet.go", "ZEE_PARAKEET_BASE", "PARAKEET_BASE"},
+	for _, c := range []struct{ file, define, pin, pkg string }{
+		{"whisper.go", "ZEE_WHISPER_BASE", "WHISPER_BASE", "internal/whisper"},
+		{"../llama/llama.go", "ZEE_LLAMA_BASE", "LLAMA_BASE", "internal/llama"},
+		{"../parakeet/parakeet.go", "ZEE_PARAKEET_BASE", "PARAKEET_BASE", "internal/parakeet"},
 	} {
+		hashed := hashedInputs(t, c.pkg)
 		want := makeVar(t, c.pin)
 		b, err := os.ReadFile(c.file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(b), "-D"+c.define+"="+want+"\n") {
+		src := string(b)
+		if !strings.Contains(src, "-D"+c.define+"="+want+"\n") {
 			t.Errorf("%s: set `#cgo CFLAGS: -D%s=%s` (%s in the Makefile)", c.file, c.define, want, c.pin)
+		}
+		if !strings.Contains(src, `#include "pin_gen.h"`) {
+			t.Errorf("%s: must #include \"pin_gen.h\" so go's cache sees engine changes", c.file)
+		}
+		for _, line := range strings.Split(src, "\n") {
+			if lib, ok := strings.CutPrefix(line, "#cgo LDFLAGS: ${SRCDIR}/../../"); ok && strings.HasSuffix(lib, ".a") && !hashed[lib] {
+				t.Errorf("%s links %s, which make's pin_header does not hash into pin_gen.h", c.file, lib)
+			}
+			if dir, ok := strings.CutPrefix(line, "#cgo CFLAGS: -I${SRCDIR}/../../"); ok && !hashed[dir+"/*.h"] {
+				t.Errorf("%s compiles against %s/, whose headers make's pin_header does not hash into pin_gen.h", c.file, dir)
+			}
 		}
 	}
 }

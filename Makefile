@@ -1,4 +1,4 @@
-.PHONY: build build-linux-amd64 build-linux-arm64 test test-whisper-encoder-attention test-integration benchmark bench-local bench-save clean bump-version release icns app parakeet-lib whisper-lib llama-lib download-models manifest model-release
+.PHONY: build build-linux-amd64 build-linux-arm64 test test-whisper-encoder-attention test-integration benchmark bench-local bench-save clean bump-version release icns app libs parakeet-lib whisper-lib llama-lib download-models manifest model-release
 
 # --match 'v*' keeps model-release tags (models-vN) out of the app version.
 VERSION ?= $(shell git describe --tags --match 'v*' --always --dirty 2>/dev/null || echo "dev")
@@ -53,25 +53,176 @@ WHISPER_BASE  := 96ec4d9823e9d0211944172da35f9f29134af990
 # to GGML_BASE.
 LLAMA_DIR     := third_party/llama.cpp
 LLAMA_BASE    := b1b770d90d94cad9e9ea5b993bdbc383a522fb28
-HOST          := $(shell go env GOOS)/$(shell go env GOARCH)
-# go's build cache does not see the engines' C headers ("go help cache"), so
-# after a pin or patch move it would link cgo objects compiled against the old
-# headers. ZEE_PINS puts every pin and a hash of the patch sets into
-# CGO_CFLAGS, which is part of the cache key, so every go command this
-# Makefile runs recompiles the cgo packages when one moves. The ZEE_*_BASE
-# define in each cgo wrapper does the same for a plain go build/test/run
+# uname, not `go env` (which takes a noticeable fraction of a second per call,
+# and every make runs this); a GOOS/GOARCH set in the environment still wins.
+# Under Rosetta uname reports x86_64 for an arm64 Mac, so ask go there.
+HOST          := $(or $(GOOS),$(shell uname -s | tr A-Z a-z))/$(or $(GOARCH),$(shell \
+  if [ "$$(sysctl -in sysctl.proc_translated 2>/dev/null)" = 1 ]; then go env GOARCH; \
+  else uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/'; fi))
+# go's build cache does not see the engines' C headers or the static archives a
+# cgo package links ("go help cache"). So each *-lib target writes a one-line
+# pin_gen.h into its own cgo package (internal/<engine>/), keyed on the
+# engine's cache key below and the SHA-256 of the archives that package links.
+# go hashes every header in a package directory, so a pin, patch or source
+# change recompiles and relinks exactly the packages that link that engine,
+# and leaves every other cgo package (Wails, malgo, systray, …) cached. The
+# ZEE_*_BASE define in each cgo wrapper still keys a plain go build to the pin
 # (TestCgoPins keeps those equal to the pins here).
 ifeq ($(HOST),darwin/arm64)
-ZEE_PATCHES := $(shell cat $(WHISPER_PATCHES)/*.patch $(PARAKEET_PATCHES)/*.patch | shasum | cut -c1-12)
-ZEE_PINS    := $(GGML_BASE)-$(WHISPER_BASE)-$(LLAMA_BASE)-$(PARAKEET_BASE)-$(ZEE_PATCHES)
-CGO_ENV := MACOSX_DEPLOYMENT_TARGET=$(MACOS_MIN) CGO_CFLAGS='-mmacosx-version-min=$(MACOS_MIN) -DZEE_PINS=$(ZEE_PINS)' CGO_LDFLAGS=-mmacosx-version-min=$(MACOS_MIN)
+CGO_ENV := MACOSX_DEPLOYMENT_TARGET=$(MACOS_MIN) CGO_CFLAGS=-mmacosx-version-min=$(MACOS_MIN) CGO_LDFLAGS=-mmacosx-version-min=$(MACOS_MIN)
 endif
 
+# Built engine archives are cached by content, so a new worktree, a branch
+# switch back, or a CI run restores them instead of compiling C++. An entry's
+# key hashes everything its archives are built from: the pins, the full
+# `git diff` of each checkout (patches and hand edits alike), the cmake flags
+# and the toolchain. A checkout with untracked source files bypasses the cache
+# (git diff does not show them). Override the location with ZEE_LIB_CACHE=;
+# an empty ZEE_LIB_CACHE= turns the cache off.
+ifeq ($(shell uname),Darwin)
+ZEE_LIB_CACHE ?= $(HOME)/Library/Caches/zee-libs
+else
+ZEE_LIB_CACHE ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/zee-libs
+endif
+# Ninja and ccache speed up a C++ rebuild when installed (brew install ninja
+# ccache). They do not change what is compiled, so they stay out of the key.
+CMAKE_TOOLS := $(if $(shell command -v ninja 2>/dev/null),-G Ninja) \
+  $(if $(shell command -v ccache 2>/dev/null),-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+CMAKE_ARCH := -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN) -DCMAKE_C_FLAGS=-mcpu=apple-m1 -DCMAKE_CXX_FLAGS=-mcpu=apple-m1
+# The flags each engine is configured with, which go into its key. Absolute
+# paths (the install and prefix paths below) stay out of it, so every checkout
+# shares one entry: they change only the source paths in assert messages.
+PARAKEET_CMAKE := -DBUILD_SHARED_LIBS=OFF -DPARAKEET_SHARED=OFF -DPARAKEET_BUILD_CLI=OFF -DPARAKEET_BUILD_SERVER=OFF \
+  -DPARAKEET_WITH_CED=OFF -DPARAKEET_WITH_VOICEDETECT=OFF \
+  -DPARAKEET_GGML_METAL=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF $(CMAKE_ARCH)
+WHISPER_CMAKE := -DWHISPER_USE_SYSTEM_GGML=ON -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON \
+  -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_SERVER=OFF $(CMAKE_ARCH)
+LLAMA_CMAKE := -DLLAMA_USE_SYSTEM_GGML=ON -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON \
+  -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF \
+  -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF \
+  -DLLAMA_OPENSSL=OFF $(CMAKE_ARCH)
+# The ggml archives every engine links, relative to parakeet's build dir.
+GGML_ARCHIVES := third_party/ggml/src/libggml.a third_party/ggml/src/libggml-cpu.a \
+  third_party/ggml/src/ggml-blas/libggml-blas.a third_party/ggml/src/ggml-metal/libggml-metal.a \
+  third_party/ggml/src/libggml-base.a
+PARAKEET_BUILD := $(PARAKEET_DIR)/build-release
+PARAKEET_OUT  := libparakeet.a $(GGML_ARCHIVES) ggml-prefix
+# What each engine is configured with (lib_cached runs `cmake <these>`).
+PARAKEET_CFG := -S $(PARAKEET_DIR) -B $(PARAKEET_BUILD) $(CMAKE_TOOLS) $(PARAKEET_CMAKE) -DCMAKE_INSTALL_PREFIX=$(GGML_PREFIX)
+WHISPER_CFG  := -S $(WHISPER_DIR) -B $(WHISPER_DIR)/build-release $(CMAKE_TOOLS) $(WHISPER_CMAKE) -DCMAKE_PREFIX_PATH=$(GGML_PREFIX)
+LLAMA_CFG    := -S $(LLAMA_DIR) -B $(LLAMA_DIR)/build-release $(CMAKE_TOOLS) $(LLAMA_CMAKE) -DCMAKE_PREFIX_PATH=$(GGML_PREFIX)
+# Refresh ggml-prefix (what whisper and llama compile against) only when a
+# parakeet or ggml archive was rebuilt: cmake --install re-runs ranlib on every
+# installed archive, which would make whisper and llama recompile for nothing.
+PARAKEET_INSTALL = if [ ! -f $$b/.zee-installed ] || [ ! -d $$b/ggml-prefix ] || [ -n "$$(cd $$b && find libparakeet.a $(GGML_ARCHIVES) -newer .zee-installed)" ]; then \
+	  rm -f $$b/.zee-installed; cmake --install $$b >/dev/null && touch $$b/.zee-installed || exit 1; \
+	fi;
+GGML_LINKED   := $(addprefix $(PARAKEET_BUILD)/,$(GGML_ARCHIVES))
+# The toolchain and the installed ggml headers + cmake package, hashed by
+# parakeet-lib: what whisper and llama compile against, beyond their own tree.
+GGML_ID       := $(PARAKEET_BUILD)/.zee-ggml-id
+LLAMA_LIB     := $(LLAMA_DIR)/build-release/src/libllama.a
+
+# Shell: print the inputs every engine shares (toolchain + deploy target).
+# The environment is keyed by pattern, so whole classes are covered rather than
+# a list that misses one: cmake's own variables (CMAKE_*, <pkg>_ROOT), the
+# compiler each cmake language takes from the environment (CC, CXX, OBJC,
+# OBJCXX, ASM*, FC, CUDACXX, HIPCXX, RC, SWIFTC), every *FLAGS, the compilers'
+# search paths (CPATH, *INCLUDE_PATH, LIBRARY_PATH), pkg-config, and the SDK
+# selection. make's and go's own flags are left out: they change with how
+# make is called. The compilers are asked for arm64, the arch CMAKE_ARCH
+# builds, so a Rosetta shell gets the same key as a native one.
+toolchain_id = echo "$(MACOS_MIN) $$(xcrun --show-sdk-version)"; \
+	env | grep -E '^(CMAKE_[A-Z_]*|[A-Za-z0-9_]*_ROOT|CC|CXX|OBJC|OBJCXX|ASM[A-Z_]*|FC|CUDACXX|CUDAHOSTCXX|HIPCXX|RC|SWIFTC|[A-Z]*FLAGS|CPATH|[A-Z_]*INCLUDE_PATH|LIBRARY_PATH|PKG_CONFIG_[A-Z_]*|SDKROOT|DEVELOPER_DIR|MACOSX_DEPLOYMENT_TARGET)=' \
+	  | grep -vE '^(MAKEFLAGS|MFLAGS|GOFLAGS)=' | LC_ALL=C sort; \
+	cat "$$CMAKE_TOOLCHAIN_FILE" 2>/dev/null; \
+	"$${CC:-cc}" -arch arm64 --version; "$${CXX:-c++}" -arch arm64 --version; cmake --version | head -1
+
+# Shell: print a checkout's tracked changes (patches and hand edits) in a form
+# that does not depend on the user's git config. The index refresh only makes
+# the diff fast: a fresh checkout leaves entries git must re-read every time.
+src_diff = git -C $(1) update-index -q --refresh >/dev/null 2>&1; git -C $(1) diff --no-ext-diff --no-color --no-textconv --binary --submodule=short HEAD
+
+# Shell: lib_cached,<name>,<src dirs>,<build dir>,<outputs>,<configure args>,<build cmd>,<after build>
+# Expects $$key (the content key; empty bypasses the cache) and $$pin (what
+# must reconfigure the build dir when it moves: the engine's pins, the
+# toolchain, and for whisper and llama the ggml they compile against, since a
+# restored ggml-prefix keeps old mtimes an incremental build would not notice).
+# The outputs and build command join the key. Leaves <build dir> holding
+# <outputs> built from exactly that key: a no-op when its .zee-cache-key stamp
+# already matches, else a restore from ZEE_LIB_CACHE (an entry that does not
+# restore is deleted and rebuilt), else a cmake build stored back into the cache. Entries are single tar files
+# written to a temp name and renamed into place, so parallel builds never see
+# half an entry. A build dir whose .zee-configure differs from the configure
+# args (new flags, generator or pin) is wiped first, so a cached entry never
+# holds archives built with stale flags.
+lib_cached = \
+	b=$(3); \
+	[ -n "$(ZEE_LIB_CACHE)" ] || key=; \
+	if [ -n "$$key" ]; then \
+	  key=$$(printf '%s\n' "$$key" '$(4)' '$(6)' '$(7)' | shasum -a 256 | cut -c1-64); \
+	  untracked=$$(for d in $(2); do git -C $$d ls-files --others --exclude-standard; done); \
+	  if [ -n "$$untracked" ]; then \
+	    echo "==> $(1): untracked files in the checkout, archive cache bypassed:"; echo "$$untracked" | head -5; key=; \
+	  fi; \
+	fi; \
+	e="$(ZEE_LIB_CACHE)/$(1)-$$key.tar"; hit=; \
+	if [ -n "$$key" ] && [ "$$(cat $$b/.zee-cache-key 2>/dev/null)" = "$$key" ] && (cd $$b && ls $(4) >/dev/null 2>&1); then hit=1; \
+	elif [ -n "$$key" ] && [ -f "$$e" ]; then \
+	  echo "==> $(1): restoring cached archives ($$(echo $$key | cut -c1-12))"; \
+	  if rm -rf $$b && mkdir -p $$b && tar -xf "$$e" -C $$b && (cd $$b && ls $(4) >/dev/null); then \
+	    touch -c "$$e"; echo "$$key" > $$b/.zee-cache-key; hit=1; \
+	  else \
+	    echo "==> $(1): $$e does not restore; deleting it and rebuilding"; rm -f "$$e"; rm -rf $$b; \
+	  fi; \
+	fi; \
+	if [ -z "$$hit" ]; then \
+	  rm -f $$b/.zee-cache-key; \
+	  cfg='$(5)'; \
+	  if [ "$$(cat $$b/.zee-configure 2>/dev/null)" != "$$cfg $$pin" ]; then rm -rf $$b; fi; \
+	  if [ ! -f $$b/CMakeCache.txt ]; then \
+	    echo "==> configuring $(1)"; \
+	    eval cmake $$cfg && echo "$$cfg $$pin" > $$b/.zee-configure || exit 1; \
+	  fi; \
+	  $(6) || exit 1; \
+	  $(7) \
+	  (cd $$b && ls $(4) >/dev/null) || { echo "==> $(1): the build did not produce $(4)"; exit 1; }; \
+	  if [ -n "$$key" ]; then \
+	    if mkdir -p "$(ZEE_LIB_CACHE)" && t=$$(mktemp "$(ZEE_LIB_CACHE)/.tmp.XXXXXX") && \
+	      (cd $$b && tar -cf - $(4)) > "$$t" && mv -f "$$t" "$$e"; then echo "$$key" > $$b/.zee-cache-key; \
+	    else echo "==> $(1): warning: could not store the archives in $(ZEE_LIB_CACHE)"; rm -f "$$t"; fi; \
+	    find "$(ZEE_LIB_CACHE)" -name '*.tar' -mtime +30 -delete; \
+	    find "$(ZEE_LIB_CACHE)" -name '.tmp.*' -mmin +60 -delete; \
+	  fi; \
+	fi
+
+# Shell: pin_header,<cgo package dir>,<archives>. Writes <dir>/pin_gen.h from
+# $$key (the engine's cache key: pins, patches, flags) and the archives' SHA-256,
+# only when its content changes, so go recompiles that one package exactly
+# when what it compiles against or links has changed.
+pin_header = \
+	h="\#define ZEE_PIN_GEN \"$$key-$$(cat $(2) | shasum -a 256 | cut -c1-64)\""; \
+	[ "$$(cat $(1)/pin_gen.h 2>/dev/null)" = "$$h" ] || echo "$$h" > $(1)/pin_gen.h
+
 # zee-settings is the settings window the tray's Settings… opens; zee looks
-# for it next to its own binary.
-build: whisper-lib llama-lib download-models
-	$(CGO_ENV) go build -ldflags="-X main.version=$(VERSION)" -o zee
-	$(CGO_ENV) go build -tags production -ldflags="-X main.version=$(VERSION)" -o zee-settings ./cmd/zee-settings
+# for it next to its own binary. Both link in parallel. Dev builds are stripped
+# like release builds (-s -w); DEBUG=1 keeps the DWARF a debugger needs.
+GO_LDFLAGS := -X main.version=$(VERSION)$(if $(DEBUG),, -s -w)
+build: libs download-models
+	$(CGO_ENV) go build -ldflags="$(GO_LDFLAGS)" -o zee & zee=$$!; \
+	$(CGO_ENV) go build -tags production -ldflags="$(GO_LDFLAGS)" -o zee-settings ./cmd/zee-settings; s=$$?; \
+	wait $$zee && exit $$s
+
+# The engine archives every cgo build links. whisper-lib and llama-lib each
+# need only parakeet-lib, so they build side by side. A first checkout inits
+# their submodules here, one at a time: parallel inits race on .git/config.
+libs:
+	@if [ "$(HOST)" = darwin/arm64 ]; then \
+	  for d in $(WHISPER_DIR) $(LLAMA_DIR); do \
+	    [ -f $$d/CMakeLists.txt ] || git submodule update --init $$d || exit 1; \
+	  done; \
+	fi; \
+	$(MAKE) --no-print-directory -j2 whisper-lib llama-lib
 
 # The dev model folder `localmodels download` writes to (cmd/localmodels keeps
 # the same layout). Test binaries run from a temp dir, so their default lookup
@@ -83,8 +234,18 @@ MODELS_DEV_DIR  := $(CURDIR)/models/local/$(MODELS_VERSION)
 # Fetch the mandatory (PreFetch) local models into the dev folder from the
 # pinned models-<Version> GitHub release. Reuses the localmodel registry +
 # downloader (single source of truth) and is a per-file no-op when present.
+# `localmodels download` leaves a .prefetch-stamp once every prefetch model is
+# present: the SHA-256 of localmodel.go, then each model's name and size. While
+# that still matches, the shell check below skips compiling the downloader.
 download-models:
-	go run ./cmd/localmodels download
+	@s="$(MODELS_DEV_DIR)/.prefetch-stamp"; \
+	if [ -f "$$s" ] && [ "$$(head -1 "$$s")" = "$$(shasum -a 256 localmodel/localmodel.go | cut -c1-64)" ] && \
+	  tail -n +2 "$$s" | { while read -r f n; do \
+	    [ "$$(wc -c < "$(MODELS_DEV_DIR)/$$f" 2>/dev/null | tr -d ' ')" = "$$n" ] || exit 1; done; }; then \
+	  echo "==> prefetch models present"; \
+	else \
+	  echo "go run ./cmd/localmodels download"; go run ./cmd/localmodels download; \
+	fi
 
 # Regenerate localmodel/manifest.txt (the bash-readable projection of the
 # registry that install.sh reads) from localmodel.go. Commit the result;
@@ -107,11 +268,11 @@ ggml_tree_check = for d in src include; do \
 	  fi; \
 	done
 
-# Configure once (submodule init + cmake), then always `cmake --build` so source
-# changes recompile incrementally and relink — a no-op when nothing changed.
-# ggml is upstream GGML_BASE with no patches: PARAKEET_PATCHES removes
-# parakeet.cpp's own ggml patching. After a submodule bump, delete build-release
-# to force a reconfigure.
+# Configure once (submodule init + cmake), then `cmake --build` so source
+# changes recompile incrementally and relink. ggml is upstream GGML_BASE with no
+# patches: PARAKEET_PATCHES removes parakeet.cpp's own ggml patching. The
+# archives come from ZEE_LIB_CACHE when their key is there (see lib_cached).
+# cmake --install refreshes ggml-prefix only when an archive was rebuilt.
 parakeet-lib:
 	@if [ "$(HOST)" != "darwin/arm64" ]; then exit 0; fi; \
 	if [ ! -f $(PARAKEET_DIR)/CMakeLists.txt ]; then \
@@ -137,7 +298,7 @@ parakeet-lib:
 	  git -C $(GGML_DIR) cat-file -e $(GGML_BASE)^{commit} 2>/dev/null || \
 	    git -C $(GGML_DIR) fetch --depth 1 origin $(GGML_BASE) || exit 1; \
 	  git -C $(GGML_DIR) checkout -f -q $(GGML_BASE) || exit 1; \
-	  rm -rf $(PARAKEET_DIR)/build-release $(WHISPER_DIR)/build-release $(LLAMA_DIR)/build-release; \
+	  rm -rf $(PARAKEET_BUILD) $(WHISPER_DIR)/build-release $(LLAMA_DIR)/build-release; \
 	fi; \
 	pats=$$(ls $(CURDIR)/$(PARAKEET_PATCHES)/*.patch 2>/dev/null); \
 	if [ -n "$$pats" ]; then \
@@ -147,27 +308,25 @@ parakeet-lib:
 	    echo "==> applying $(PARAKEET_PATCHES)/*.patch"; \
 	    git -C $(PARAKEET_DIR) checkout -q -- . && \
 	    git -C $(PARAKEET_DIR) apply $$pats || exit 1; \
-	    rm -rf $(PARAKEET_DIR)/build-release; \
+	    rm -rf $(PARAKEET_BUILD); \
 	  fi; \
 	fi; \
-	if [ ! -d $(PARAKEET_DIR)/build-release ]; then \
-	  echo "==> configuring parakeet.cpp (one-time)"; \
-	  cmake -S $(PARAKEET_DIR) -B $(PARAKEET_DIR)/build-release \
-	    -DBUILD_SHARED_LIBS=OFF -DPARAKEET_SHARED=OFF -DPARAKEET_BUILD_CLI=OFF -DPARAKEET_BUILD_SERVER=OFF \
-	    -DPARAKEET_WITH_CED=OFF -DPARAKEET_WITH_VOICEDETECT=OFF \
-	    -DPARAKEET_GGML_METAL=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF \
-	    -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN) \
-	    -DCMAKE_INSTALL_PREFIX=$(GGML_PREFIX) \
-	    -DCMAKE_C_FLAGS="-mcpu=apple-m1" -DCMAKE_CXX_FLAGS="-mcpu=apple-m1"; \
-	fi && \
-	cmake --build $(PARAKEET_DIR)/build-release -j && \
-	cmake --install $(PARAKEET_DIR)/build-release >/dev/null
+	tc=$$({ $(toolchain_id); } | shasum -a 256 | cut -c1-64); \
+	key=$$({ echo parakeet $(GGML_BASE) $(PARAKEET_BASE) $$tc; echo '$(PARAKEET_CMAKE)'; \
+	  $(call src_diff,$(PARAKEET_DIR)); $(call src_diff,$(GGML_DIR)); } | shasum -a 256 | cut -c1-64); \
+	pin="$(PARAKEET_BASE) $(GGML_BASE) $$tc"; \
+	$(call lib_cached,parakeet,$(PARAKEET_DIR) $(GGML_DIR),$(PARAKEET_BUILD),$(PARAKEET_OUT),$(PARAKEET_CFG),cmake --build $(PARAKEET_BUILD) -j,$(PARAKEET_INSTALL)); \
+	{ echo $$tc; cat $(GGML_PREFIX)/include/*.h $(GGML_PREFIX)/lib/cmake/ggml/*.cmake; } | shasum -a 256 | cut -c1-64 > $(GGML_ID); \
+	$(call pin_header,internal/parakeet,$(PARAKEET_LIB) $(GGML_LINKED) $(PARAKEET_DIR)/include/*.h)
 
 # Build libwhisper.a against the ggml parakeet just installed, instead of the
 # copy whisper vendors. Two copies would mean duplicate ggml symbols at the cgo
 # link AND — worse — whisper compiling against its own vendored headers while
 # linking parakeet's archives, which is silent memory corruption rather than an
 # error if the two ggml trees differ. -DWHISPER_USE_SYSTEM_GGML=ON + the prefix is what prevents both.
+# Only the whisper target is built: whisper.cpp also defines a parakeet library
+# zee does not use. The key chains parakeet's (its stamp exists only when that
+# build is cached), so a ggml or toolchain change moves it too.
 whisper-lib: parakeet-lib
 	@if [ "$(HOST)" != "darwin/arm64" ]; then exit 0; fi; \
 	if [ ! -f $(WHISPER_DIR)/CMakeLists.txt ]; then \
@@ -202,17 +361,13 @@ whisper-lib: parakeet-lib
 	    git -C $(WHISPER_DIR) apply $$pats || exit 1; \
 	  fi; \
 	fi; \
-	if [ ! -d $(WHISPER_DIR)/build-release ]; then \
-	  echo "==> configuring whisper.cpp (one-time)"; \
-	  cmake -S $(WHISPER_DIR) -B $(WHISPER_DIR)/build-release \
-	    -DWHISPER_USE_SYSTEM_GGML=ON -DCMAKE_PREFIX_PATH=$(GGML_PREFIX) \
-	    -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON \
-	    -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF \
-	    -DWHISPER_BUILD_SERVER=OFF \
-	    -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN) \
-	    -DCMAKE_C_FLAGS="-mcpu=apple-m1" -DCMAKE_CXX_FLAGS="-mcpu=apple-m1"; \
-	fi && \
-	cmake --build $(WHISPER_DIR)/build-release -j
+	pkey=$$(cat $(PARAKEET_BUILD)/.zee-cache-key 2>/dev/null); key=; \
+	if [ -n "$$pkey" ]; then \
+	  key=$$({ echo whisper $$pkey $(WHISPER_BASE); echo '$(WHISPER_CMAKE)'; $(call src_diff,$(WHISPER_DIR)); } | shasum -a 256 | cut -c1-64); \
+	fi; \
+	pin="$(WHISPER_BASE) $$(cat $(GGML_ID))"; \
+	$(call lib_cached,whisper,$(WHISPER_DIR),$(WHISPER_DIR)/build-release,src/libwhisper.a,$(WHISPER_CFG),cmake --build $(WHISPER_DIR)/build-release --target whisper -j,); \
+	$(call pin_header,internal/whisper,$(WHISPER_LIB) $(GGML_LINKED) $(WHISPER_DIR)/include/*.h $(GGML_PREFIX)/include/*.h)
 
 # Build libllama.a against the ggml parakeet installed, like whisper-lib: one
 # ggml in the process. Only the llama library is built (no tools, server or
@@ -221,29 +376,26 @@ llama-lib: parakeet-lib
 	@if [ "$(HOST)" != "darwin/arm64" ]; then exit 0; fi; \
 	if [ ! -f $(LLAMA_DIR)/CMakeLists.txt ]; then \
 	  echo "==> initializing llama.cpp submodule (first checkout)"; \
-	  git submodule update --init $(LLAMA_DIR); \
+	  git submodule update --init $(LLAMA_DIR) || exit 1; \
+	fi; \
+	if [ ! -e $(LLAMA_DIR)/.git ]; then \
+	  echo "ERROR: $(LLAMA_DIR) is not a checkout (submodule init failed?)"; exit 1; \
 	fi; \
 	head=$$(git -C $(LLAMA_DIR) rev-parse HEAD); \
 	if [ "$$head" != "$(LLAMA_BASE)" ]; then \
 	  echo "ERROR: llama.cpp is at $$head, not $(LLAMA_BASE)."; \
 	  echo "       Its ggml must match GGML_BASE: move LLAMA_BASE only to a llama.cpp"; \
-	  echo "       commit whose ggml/ tree is identical to GGML_BASE, then delete"; \
-	  echo "       $(LLAMA_DIR)/build-release and rebuild."; \
+	  echo "       commit whose ggml/ tree is identical to GGML_BASE."; \
 	  exit 1; \
 	fi; \
 	$(call ggml_tree_check,$(LLAMA_DIR),$(LLAMA_BASE)); \
-	if [ ! -d $(LLAMA_DIR)/build-release ]; then \
-	  echo "==> configuring llama.cpp (one-time)"; \
-	  cmake -S $(LLAMA_DIR) -B $(LLAMA_DIR)/build-release \
-	    -DLLAMA_USE_SYSTEM_GGML=ON -DCMAKE_PREFIX_PATH=$(GGML_PREFIX) \
-	    -DBUILD_SHARED_LIBS=OFF -DGGML_METAL=ON \
-	    -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF \
-	    -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF \
-	    -DLLAMA_OPENSSL=OFF \
-	    -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN) \
-	    -DCMAKE_C_FLAGS="-mcpu=apple-m1" -DCMAKE_CXX_FLAGS="-mcpu=apple-m1"; \
-	fi && \
-	cmake --build $(LLAMA_DIR)/build-release --target llama -j
+	pkey=$$(cat $(PARAKEET_BUILD)/.zee-cache-key 2>/dev/null); key=; \
+	if [ -n "$$pkey" ]; then \
+	  key=$$({ echo llama $$pkey $(LLAMA_BASE); echo '$(LLAMA_CMAKE)'; $(call src_diff,$(LLAMA_DIR)); } | shasum -a 256 | cut -c1-64); \
+	fi; \
+	pin="$(LLAMA_BASE) $$(cat $(GGML_ID))"; \
+	$(call lib_cached,llama,$(LLAMA_DIR),$(LLAMA_DIR)/build-release,src/libllama.a,$(LLAMA_CFG),cmake --build $(LLAMA_DIR)/build-release --target llama -j,); \
+	$(call pin_header,internal/llama,$(LLAMA_LIB) $(GGML_LINKED) $(LLAMA_DIR)/include/*.h $(GGML_PREFIX)/include/*.h)
 
 build-linux-amd64:
 	GOOS=linux GOARCH=amd64 go build -ldflags="-X main.version=$(VERSION) -s -w" -o zee-linux-amd64
@@ -251,7 +403,7 @@ build-linux-amd64:
 build-linux-arm64:
 	GOOS=linux GOARCH=arm64 go build -ldflags="-X main.version=$(VERSION) -s -w" -o zee-linux-arm64
 
-test: whisper-lib llama-lib
+test: libs
 	$(CGO_ENV) go test -race -v ./...
 
 ifeq ($(HOST),darwin/arm64)
@@ -317,7 +469,7 @@ bench-save: whisper-lib download-models
 		| grep -vE 'duplicate librar|Backend using device' >> "$(BENCH_FILE)"
 	@echo "appended a baseline block to $(BENCH_FILE)"
 
-test-integration: whisper-lib llama-lib
+test-integration: libs
 	ZEE_MODELS_DIR="$${ZEE_MODELS_DIR:-$(MODELS_DEV_DIR)}" $(CGO_ENV) go test -race -v -count=1 -run '^TestTranscribeKnownClips$$' ./internal/whisper
 	@tmp=$$(mktemp -d) && \
 	$(CGO_ENV) go build -o "$$tmp/zee-test-bin" . && \
