@@ -87,7 +87,7 @@ endif
 # ccache). They do not change what is compiled, so they stay out of the key.
 CMAKE_TOOLS := $(if $(shell command -v ninja 2>/dev/null),-G Ninja) \
   $(if $(shell command -v ccache 2>/dev/null),-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
-CMAKE_ARCH := -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN) -DCMAKE_C_FLAGS=-mcpu=apple-m1 -DCMAKE_CXX_FLAGS=-mcpu=apple-m1
+CMAKE_ARCH := -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=$(MACOS_MIN) -DCMAKE_C_FLAGS=-mcpu=apple-m1 -DCMAKE_CXX_FLAGS=-mcpu=apple-m1
 # The flags each engine is configured with, which go into its key. Absolute
 # paths (the install and prefix paths below) stay out of it, so every checkout
 # shares one entry: they change only the source paths in assert messages.
@@ -117,13 +117,20 @@ PARAKEET_INSTALL = if [ ! -f $$b/.zee-installed ] || [ -n "$$(cd $$b && find lib
 	  cmake --install $$b >/dev/null && touch $$b/.zee-installed || exit 1; \
 	fi;
 GGML_LINKED   := $(addprefix $(PARAKEET_BUILD)/,$(GGML_ARCHIVES))
+# The toolchain and the installed ggml headers + cmake package, hashed by
+# parakeet-lib: what whisper and llama compile against, beyond their own tree.
+GGML_ID       := $(PARAKEET_BUILD)/.zee-ggml-id
+LLAMA_LIB     := $(LLAMA_DIR)/build-release/src/libllama.a
 
 # Shell: print the inputs every engine shares (toolchain + deploy target),
-# including the environment variables cmake reads when it configures.
-toolchain_id = printf '%s\n' "$(MACOS_MIN)" "$$(uname -m)" "$$(xcrun --show-sdk-version)" \
-	  "$$CC" "$$CXX" "$$CFLAGS" "$$CXXFLAGS" "$$LDFLAGS" "$$CPPFLAGS" "$$SDKROOT" \
-	  "$$CMAKE_OSX_ARCHITECTURES" "$$CMAKE_TOOLCHAIN_FILE" "$$CMAKE_C_COMPILER_LAUNCHER" "$$CMAKE_CXX_COMPILER_LAUNCHER"; \
-	"$${CC:-cc}" --version; "$${CXX:-c++}" --version; cmake --version | head -1
+# including the environment variables cmake reads when it configures. The
+# compilers are asked for arm64, the arch CMAKE_ARCH builds, so a Rosetta shell
+# gets the same key as a native one.
+toolchain_id = printf '%s\n' "$(MACOS_MIN)" "$$(xcrun --show-sdk-version)" \
+	  "$$CC" "$$CXX" "$$CFLAGS" "$$CXXFLAGS" "$$LDFLAGS" "$$CPPFLAGS" "$$SDKROOT" "$$ASM" "$$ASMFLAGS" \
+	  "$$CMAKE_TOOLCHAIN_FILE" "$$CMAKE_C_COMPILER_LAUNCHER" "$$CMAKE_CXX_COMPILER_LAUNCHER"; \
+	cat "$$CMAKE_TOOLCHAIN_FILE" 2>/dev/null; \
+	"$${CC:-cc}" -arch arm64 --version; "$${CXX:-c++}" -arch arm64 --version; cmake --version | head -1
 
 # Shell: print a checkout's tracked changes (patches and hand edits) in a form
 # that does not depend on the user's git config. The index refresh only makes
@@ -133,28 +140,36 @@ src_diff = git -C $(1) update-index -q --refresh >/dev/null 2>&1; git -C $(1) di
 # Shell: lib_cached,<name>,<src dirs>,<build dir>,<outputs>,<configure args>,<build cmd>,<after build>
 # Expects $$key (the content key; empty bypasses the cache) and $$pin (what
 # must reconfigure the build dir when it moves: the engine's pins, the
-# toolchain, and for whisper and llama parakeet's key, since a restored
-# ggml-prefix keeps old mtimes that an incremental build would not notice). Leaves <build dir>
-# holding <outputs> built from exactly that key: a no-op when its
-# .zee-cache-key stamp already matches, else a restore from ZEE_LIB_CACHE, else
-# a cmake build stored back into the cache. Entries are single tar files
+# toolchain, and for whisper and llama the ggml they compile against, since a
+# restored ggml-prefix keeps old mtimes an incremental build would not notice).
+# The outputs and build command join the key. Leaves <build dir> holding
+# <outputs> built from exactly that key: a no-op when its .zee-cache-key stamp
+# already matches, else a restore from ZEE_LIB_CACHE (an entry that does not
+# restore is deleted and rebuilt), else a cmake build stored back into the cache. Entries are single tar files
 # written to a temp name and renamed into place, so parallel builds never see
 # half an entry. A build dir whose .zee-configure differs from the configure
 # args (new flags, generator or pin) is wiped first, so a cached entry never
 # holds archives built with stale flags.
 lib_cached = \
-	b=$(3); e="$(ZEE_LIB_CACHE)/$(1)-$$key.tar"; \
+	b=$(3); \
 	if [ -n "$$key" ]; then \
+	  key=$$(printf '%s\n' "$$key" '$(4)' '$(6)' | shasum -a 256 | cut -c1-64); \
 	  untracked=$$(for d in $(2); do git -C $$d ls-files --others --exclude-standard; done); \
 	  if [ -n "$$untracked" ]; then \
 	    echo "==> $(1): untracked files in the checkout, archive cache bypassed:"; echo "$$untracked" | head -5; key=; \
 	  fi; \
 	fi; \
-	if [ -n "$$key" ] && [ "$$(cat $$b/.zee-cache-key 2>/dev/null)" = "$$key" ] && (cd $$b && ls $(4) >/dev/null 2>&1); then :; \
+	e="$(ZEE_LIB_CACHE)/$(1)-$$key.tar"; hit=; \
+	if [ -n "$$key" ] && [ "$$(cat $$b/.zee-cache-key 2>/dev/null)" = "$$key" ] && (cd $$b && ls $(4) >/dev/null 2>&1); then hit=1; \
 	elif [ -n "$$key" ] && [ -f "$$e" ]; then \
 	  echo "==> $(1): restoring cached archives ($$(echo $$key | cut -c1-12))"; \
-	  rm -rf $$b && mkdir -p $$b && tar -xf "$$e" -C $$b && (cd $$b && ls $(4) >/dev/null) && touch -c "$$e" && echo "$$key" > $$b/.zee-cache-key || exit 1; \
-	else \
+	  if rm -rf $$b && mkdir -p $$b && tar -xf "$$e" -C $$b && (cd $$b && ls $(4) >/dev/null); then \
+	    touch -c "$$e"; echo "$$key" > $$b/.zee-cache-key; hit=1; \
+	  else \
+	    echo "==> $(1): $$e does not restore; deleting it and rebuilding"; rm -f "$$e"; rm -rf $$b; \
+	  fi; \
+	fi; \
+	if [ -z "$$hit" ]; then \
 	  rm -f $$b/.zee-cache-key; \
 	  cfg='$(5)'; \
 	  if [ "$$(cat $$b/.zee-configure 2>/dev/null)" != "$$cfg $$pin" ]; then rm -rf $$b; fi; \
@@ -193,9 +208,11 @@ build: libs download-models
 # need only parakeet-lib, so they build side by side. A first checkout inits
 # their submodules here, one at a time: parallel inits race on .git/config.
 libs:
-	@for d in $(WHISPER_DIR) $(LLAMA_DIR); do \
-	  [ -f $$d/CMakeLists.txt ] || git submodule update --init $$d || exit 1; \
-	done; \
+	@if [ "$(HOST)" = darwin/arm64 ]; then \
+	  for d in $(WHISPER_DIR) $(LLAMA_DIR); do \
+	    [ -f $$d/CMakeLists.txt ] || git submodule update --init $$d || exit 1; \
+	  done; \
+	fi; \
 	$(MAKE) --no-print-directory -j2 whisper-lib llama-lib
 
 # The dev model folder `localmodels download` writes to (cmd/localmodels keeps
@@ -290,6 +307,7 @@ parakeet-lib:
 	  $(call src_diff,$(PARAKEET_DIR)); $(call src_diff,$(GGML_DIR)); } | shasum -a 256 | cut -c1-64); \
 	pin="$(PARAKEET_BASE) $(GGML_BASE) $$tc"; \
 	$(call lib_cached,parakeet,$(PARAKEET_DIR) $(GGML_DIR),$(PARAKEET_BUILD),$(PARAKEET_OUT),$(PARAKEET_CFG),cmake --build $(PARAKEET_BUILD) -j,$(PARAKEET_INSTALL)); \
+	{ echo $$tc; cat $(GGML_PREFIX)/include/*.h $(GGML_PREFIX)/lib/cmake/ggml/*.cmake; } | shasum -a 256 | cut -c1-64 > $(GGML_ID); \
 	$(call pin_header,internal/parakeet,$(PARAKEET_LIB) $(GGML_LINKED) $(PARAKEET_DIR)/include/*.h)
 
 # Build libwhisper.a against the ggml parakeet just installed, instead of the
@@ -338,7 +356,7 @@ whisper-lib: parakeet-lib
 	if [ -n "$$pkey" ]; then \
 	  key=$$({ echo whisper $$pkey $(WHISPER_BASE); echo '$(WHISPER_CMAKE)'; $(call src_diff,$(WHISPER_DIR)); } | shasum -a 256 | cut -c1-64); \
 	fi; \
-	pin="$(WHISPER_BASE) $(GGML_BASE) $$pkey"; \
+	pin="$(WHISPER_BASE) $$(cat $(GGML_ID))"; \
 	$(call lib_cached,whisper,$(WHISPER_DIR),$(WHISPER_DIR)/build-release,src/libwhisper.a,$(WHISPER_CFG),cmake --build $(WHISPER_DIR)/build-release --target whisper -j,); \
 	$(call pin_header,internal/whisper,$(WHISPER_LIB) $(GGML_LINKED) $(WHISPER_DIR)/include/*.h $(GGML_PREFIX)/include/*.h)
 
@@ -366,9 +384,9 @@ llama-lib: parakeet-lib
 	if [ -n "$$pkey" ]; then \
 	  key=$$({ echo llama $$pkey $(LLAMA_BASE); echo '$(LLAMA_CMAKE)'; $(call src_diff,$(LLAMA_DIR)); } | shasum -a 256 | cut -c1-64); \
 	fi; \
-	pin="$(LLAMA_BASE) $(GGML_BASE) $$pkey"; \
+	pin="$(LLAMA_BASE) $$(cat $(GGML_ID))"; \
 	$(call lib_cached,llama,$(LLAMA_DIR),$(LLAMA_DIR)/build-release,src/libllama.a,$(LLAMA_CFG),cmake --build $(LLAMA_DIR)/build-release --target llama -j,); \
-	$(call pin_header,internal/llama,$(LLAMA_DIR)/build-release/src/libllama.a $(GGML_LINKED) $(LLAMA_DIR)/include/*.h $(GGML_PREFIX)/include/*.h)
+	$(call pin_header,internal/llama,$(LLAMA_LIB) $(GGML_LINKED) $(LLAMA_DIR)/include/*.h $(GGML_PREFIX)/include/*.h)
 
 build-linux-amd64:
 	GOOS=linux GOARCH=amd64 go build -ldflags="-X main.version=$(VERSION) -s -w" -o zee-linux-amd64

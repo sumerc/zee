@@ -20,19 +20,68 @@ const ggmlPath = "third_party/parakeet.cpp/third_party/ggml"
 // makeVar reads a pin such as GGML_BASE from the Makefile, the single source
 // of truth for which engine commits zee builds.
 func makeVar(t *testing.T, name string) string {
-	b, err := os.ReadFile("../../Makefile")
-	if err != nil {
-		t.Fatalf("read Makefile: %v", err)
-	}
-	// Join backslash-continued lines, so a multi-line value reads whole.
-	text := strings.ReplaceAll(string(b), "\\\n", " ")
-	for _, line := range strings.Split(text, "\n") {
+	for _, line := range makefileLines(t) {
 		if v, ok := strings.CutPrefix(line, name+" "); ok {
 			return strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(v), ":="))
 		}
 	}
 	t.Fatalf("%s not found in Makefile", name)
 	return ""
+}
+
+// makefileLines returns the Makefile's lines with backslash-continued lines
+// joined, so a multi-line value or recipe line reads whole.
+func makefileLines(t *testing.T) []string {
+	b, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatalf("read Makefile: %v", err)
+	}
+	return strings.Split(strings.ReplaceAll(string(b), "\\\n", " "), "\n")
+}
+
+// hashedArchives returns the archives make hashes into <pkg>/pin_gen.h: the
+// .a arguments of its pin_header call, with $(VAR)s expanded from the Makefile.
+func hashedArchives(t *testing.T, pkg string) map[string]bool {
+	call := "$(call pin_header," + pkg + ","
+	for _, line := range makefileLines(t) {
+		_, args, ok := strings.Cut(line, call)
+		if !ok {
+			continue
+		}
+		args, _, _ = strings.Cut(args, ")\t")
+		out := map[string]bool{}
+		for _, f := range strings.Fields(expand(t, args)) {
+			if strings.HasSuffix(f, ".a") {
+				out[f] = true
+			}
+		}
+		return out
+	}
+	t.Fatalf("no %s...) in the Makefile", call)
+	return nil
+}
+
+// expand replaces each $(VAR) with its Makefile value until none is left.
+// GGML_LINKED, an $(addprefix), is spelled out from GGML_ARCHIVES.
+func expand(t *testing.T, s string) string {
+	for i := 0; i < 100 && strings.Contains(s, "$("); i++ {
+		start := strings.Index(s, "$(")
+		end := strings.Index(s[start:], ")")
+		name := s[start+2 : start+end]
+		var v string
+		switch name {
+		case "CURDIR": // make's own; the paths compared here are repo-relative
+			v = "."
+		case "GGML_LINKED":
+			for _, a := range strings.Fields(makeVar(t, "GGML_ARCHIVES")) {
+				v += " $(PARAKEET_BUILD)/" + a
+			}
+		default:
+			v = makeVar(t, name)
+		}
+		s = s[:start] + v + s[start+end+1:]
+	}
+	return s
 }
 
 func ggmlBase(t *testing.T) string { return makeVar(t, "GGML_BASE") }
@@ -46,19 +95,16 @@ func ggmlBase(t *testing.T) string { return makeVar(t, "GGML_BASE") }
 // go's test cache tracks, so a cached PASS cannot replay after a pin moves.
 //
 // It also checks what make's pin_gen.h relies on: each wrapper includes it, and
-// every archive the wrapper links is one whose SHA-256 make puts in it (the
-// engine's own archive or one of GGML_ARCHIVES). An archive linked but not
-// hashed would let a rebuilt archive link with stale cached cgo objects.
+// every archive the wrapper links is one whose SHA-256 the package's
+// pin_header call in the Makefile puts in it. An archive linked but not hashed
+// would let a rebuilt archive link with stale cached cgo objects.
 func TestCgoPins(t *testing.T) {
-	ggml := map[string]bool{}
-	for _, a := range strings.Fields(makeVar(t, "GGML_ARCHIVES")) {
-		ggml["third_party/parakeet.cpp/build-release/"+a] = true
-	}
-	for _, c := range []struct{ file, define, pin, archive string }{
-		{"whisper.go", "ZEE_WHISPER_BASE", "WHISPER_BASE", "third_party/whisper.cpp/build-release/src/libwhisper.a"},
-		{"../llama/llama.go", "ZEE_LLAMA_BASE", "LLAMA_BASE", "third_party/llama.cpp/build-release/src/libllama.a"},
-		{"../parakeet/parakeet.go", "ZEE_PARAKEET_BASE", "PARAKEET_BASE", "third_party/parakeet.cpp/build-release/libparakeet.a"},
+	for _, c := range []struct{ file, define, pin, pkg string }{
+		{"whisper.go", "ZEE_WHISPER_BASE", "WHISPER_BASE", "internal/whisper"},
+		{"../llama/llama.go", "ZEE_LLAMA_BASE", "LLAMA_BASE", "internal/llama"},
+		{"../parakeet/parakeet.go", "ZEE_PARAKEET_BASE", "PARAKEET_BASE", "internal/parakeet"},
 	} {
+		hashed := hashedArchives(t, c.pkg)
 		want := makeVar(t, c.pin)
 		b, err := os.ReadFile(c.file)
 		if err != nil {
@@ -76,8 +122,8 @@ func TestCgoPins(t *testing.T) {
 			if !ok || !strings.HasSuffix(lib, ".a") {
 				continue
 			}
-			if lib != c.archive && !ggml[lib] {
-				t.Errorf("%s links %s, which make does not hash into pin_gen.h (add it to GGML_ARCHIVES or pin_header)", c.file, lib)
+			if !hashed[lib] {
+				t.Errorf("%s links %s, which make's pin_header does not hash into pin_gen.h", c.file, lib)
 			}
 		}
 	}
