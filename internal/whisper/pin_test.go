@@ -39,21 +39,20 @@ func makefileLines(t *testing.T) []string {
 	return strings.Split(strings.ReplaceAll(string(b), "\\\n", " "), "\n")
 }
 
-// hashedArchives returns the archives make hashes into <pkg>/pin_gen.h: the
-// .a arguments of its pin_header call, with $(VAR)s expanded from the Makefile.
-func hashedArchives(t *testing.T, pkg string) map[string]bool {
+// hashedInputs returns the files make hashes into <pkg>/pin_gen.h: the
+// arguments of its pin_header call (archives and header globs), with $(VAR)s
+// expanded from the Makefile and repo-relative.
+func hashedInputs(t *testing.T, pkg string) map[string]bool {
 	call := "$(call pin_header," + pkg + ","
 	for _, line := range makefileLines(t) {
 		_, args, ok := strings.Cut(line, call)
 		if !ok {
 			continue
 		}
-		args, _, _ = strings.Cut(args, ")\t")
+		args = strings.TrimSuffix(strings.TrimSpace(args), ")") // the call ends its line
 		out := map[string]bool{}
 		for _, f := range strings.Fields(expand(t, args)) {
-			if strings.HasSuffix(f, ".a") {
-				out[f] = true
-			}
+			out[strings.TrimPrefix(f, "./")] = true
 		}
 		return out
 	}
@@ -95,16 +94,16 @@ func ggmlBase(t *testing.T) string { return makeVar(t, "GGML_BASE") }
 // go's test cache tracks, so a cached PASS cannot replay after a pin moves.
 //
 // It also checks what make's pin_gen.h relies on: each wrapper includes it, and
-// every archive the wrapper links is one whose SHA-256 the package's
-// pin_header call in the Makefile puts in it. An archive linked but not hashed
-// would let a rebuilt archive link with stale cached cgo objects.
+// every archive it links and every -I directory it compiles against is hashed
+// into it by the package's pin_header call in the Makefile. An input not
+// hashed would let a changed archive or header reuse stale cached cgo objects.
 func TestCgoPins(t *testing.T) {
 	for _, c := range []struct{ file, define, pin, pkg string }{
 		{"whisper.go", "ZEE_WHISPER_BASE", "WHISPER_BASE", "internal/whisper"},
 		{"../llama/llama.go", "ZEE_LLAMA_BASE", "LLAMA_BASE", "internal/llama"},
 		{"../parakeet/parakeet.go", "ZEE_PARAKEET_BASE", "PARAKEET_BASE", "internal/parakeet"},
 	} {
-		hashed := hashedArchives(t, c.pkg)
+		hashed := hashedInputs(t, c.pkg)
 		want := makeVar(t, c.pin)
 		b, err := os.ReadFile(c.file)
 		if err != nil {
@@ -118,12 +117,11 @@ func TestCgoPins(t *testing.T) {
 			t.Errorf("%s: must #include \"pin_gen.h\" so go's cache sees engine changes", c.file)
 		}
 		for _, line := range strings.Split(src, "\n") {
-			lib, ok := strings.CutPrefix(line, "#cgo LDFLAGS: ${SRCDIR}/../../")
-			if !ok || !strings.HasSuffix(lib, ".a") {
-				continue
-			}
-			if !hashed[lib] {
+			if lib, ok := strings.CutPrefix(line, "#cgo LDFLAGS: ${SRCDIR}/../../"); ok && strings.HasSuffix(lib, ".a") && !hashed[lib] {
 				t.Errorf("%s links %s, which make's pin_header does not hash into pin_gen.h", c.file, lib)
+			}
+			if dir, ok := strings.CutPrefix(line, "#cgo CFLAGS: -I${SRCDIR}/../../"); ok && !hashed[dir+"/*.h"] {
+				t.Errorf("%s compiles against %s/, whose headers make's pin_header does not hash into pin_gen.h", c.file, dir)
 			}
 		}
 	}
