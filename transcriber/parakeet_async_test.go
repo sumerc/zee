@@ -61,11 +61,8 @@ func (countEngine) Transcribe(pcm []float32, _, _ string) (string, error) {
 
 func (countEngine) Close() {}
 
-// TestLocalSessionStartsBeforeLoad: capture starts on the keypress, so
-// NewSession must not wait for a model that is still loading — speech spoken
-// meanwhile used to be lost while the start beep already said "recording".
-// The audio buffered during the load must be transcribed once it finishes.
-func TestLocalSessionStartsBeforeLoad(t *testing.T) {
+func fakeLocalModel(t *testing.T) localmodel.Model {
+	t.Helper()
 	m, _ := localmodel.ByID(localmodel.ID110mEN)
 	dir := t.TempDir()
 	t.Setenv("ZEE_MODELS_DIR", dir)
@@ -77,7 +74,39 @@ func TestLocalSessionStartsBeforeLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
+	return m
+}
 
+func TestCloseDiscardsQueuedWarmup(t *testing.T) {
+	m := fakeLocalModel(t)
+	opens := 0
+	open := func(localmodel.Model) (localEngine, error) {
+		opens++
+		return countEngine{}, nil
+	}
+	p := newLocalProvider(m.Engine, m.ID, "en", false, open, parakeetLanguages)
+	defer p.Close()
+	if _, err := p.readyEngine(); err != nil {
+		t.Fatal(err)
+	}
+	// Run a queued warmup after Close, without relying on goroutine timing.
+	gen := p.warmGen
+	p.Close()
+	p.warm(gen)
+	if opens != 1 {
+		t.Fatalf("stale warmup reopened model: %d opens", opens)
+	}
+	if _, err := p.readyEngine(); err != nil || opens != 2 {
+		t.Fatalf("next session must reload: %d opens, err %v", opens, err)
+	}
+}
+
+// TestLocalSessionStartsBeforeLoad: capture starts on the keypress, so
+// NewSession must not wait for a model that is still loading — speech spoken
+// meanwhile used to be lost while the start beep already said "recording".
+// The audio buffered during the load must be transcribed once it finishes.
+func TestLocalSessionStartsBeforeLoad(t *testing.T) {
+	m := fakeLocalModel(t)
 	release := make(chan struct{})
 	slowOpen := func(localmodel.Model) (localEngine, error) {
 		<-release

@@ -194,6 +194,29 @@ static llama_token *zee_llama_tokenize_source(const struct llama_vocab *vocab,
 	return src;
 }
 
+// Give each distinct transcript token one vote, even if the speaker repeats
+// it. Keep the source in its original order for prompt-lookup drafting.
+static void zee_llama_add_copy_bias(struct llama_sampler *chain, const struct llama_vocab *vocab,
+                                    const llama_token *src, int n, float bias) {
+	if (bias == 0 || n == 0) return;
+	int n_vocab = llama_vocab_n_tokens(vocab);
+	bool *seen = calloc(n_vocab, sizeof(*seen));
+	llama_logit_bias *entries = malloc(n * sizeof(*entries));
+	if (seen && entries) {
+		int count = 0;
+		for (int i = 0; i < n; i++) {
+			llama_token id = src[i];
+			if (seen[id]) continue;
+			seen[id] = true;
+			entries[count++] = (llama_logit_bias){id, bias};
+		}
+		// llama.cpp copies the entries into this generation's sampler.
+		llama_sampler_chain_add(chain, llama_sampler_init_logit_bias(n_vocab, count, entries));
+	}
+	free(entries);
+	free(seen);
+}
+
 static inline int zee_llama_append_piece(const struct llama_vocab *vocab, llama_token t,
                                          char *out, int out_cap, int *len) {
 	char piece[256];
@@ -216,7 +239,7 @@ static inline int zee_llama_append_piece(const struct llama_vocab *vocab, llama_
 static int zee_llama_generate(struct llama_model *m, struct llama_context *ctx,
                               llama_token **cached_toks, int *cached_len,
                               const char *prompt, int max_tokens,
-                              int draft_k, char *out, int out_cap) {
+                              int draft_k, float copy_bias, char *out, int out_cap) {
 	const struct llama_vocab *vocab = llama_model_get_vocab(m);
 	llama_memory_t mem = llama_get_memory(ctx);
 
@@ -282,7 +305,7 @@ static int zee_llama_generate(struct llama_model *m, struct llama_context *ctx,
 
 	int n_src = 0;
 	llama_token *src_toks = NULL;
-	if (draft_k > 0) {
+	if (draft_k > 0 || copy_bias != 0) {
 		src_toks = zee_llama_tokenize_source(vocab, prompt, &n_src);
 	}
 
@@ -297,6 +320,7 @@ static int zee_llama_generate(struct llama_model *m, struct llama_context *ctx,
 
 	struct llama_batch dbatch = llama_batch_init(1 + (draft_k > 0 ? draft_k : 0), 0, 1);
 	struct llama_sampler *smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
+	zee_llama_add_copy_bias(smpl, vocab, src_toks, n_src, copy_bias);
 	llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
 
 	int len = 0, ret = -5;
@@ -466,9 +490,11 @@ func (m *Model) Touch() (pages, cold int) {
 }
 
 // Generate completes prompt (already in the model's chat format) and returns
-// the reply. A reply that does not end within maxTokens, or within the room
+// the reply. copyBias adds to each source token's logit before greedy selection
+// and draft verification. Zero leaves the model scores unchanged.
+// A reply that does not end within maxTokens, or within the room
 // the prompt leaves in the context, is an error, not a cut-short text.
-func (m *Model) Generate(prompt string, maxTokens int) (string, error) {
+func (m *Model) Generate(prompt string, maxTokens int, copyBias float32) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.ctx == nil {
@@ -480,7 +506,7 @@ func (m *Model) Generate(prompt string, maxTokens int) (string, error) {
 	buf := (*C.char)(C.malloc(C.size_t(capBytes)))
 	defer C.free(unsafe.Pointer(buf))
 	n := C.zee_llama_generate(m.model, m.ctx, &m.cachedToks, &m.cachedLen,
-		cprompt, C.int(maxTokens), C.int(draftK), buf, C.int(capBytes))
+		cprompt, C.int(maxTokens), C.int(draftK), C.float(copyBias), buf, C.int(capBytes))
 	switch {
 	case n == -2:
 		return "", fmt.Errorf("llama: prompt too long for a %d-token context", contextTokens)

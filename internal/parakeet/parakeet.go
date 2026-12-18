@@ -18,6 +18,7 @@ package parakeet
 // keeps it equal to the Makefile's pin.
 #cgo CFLAGS: -DZEE_PARAKEET_BASE=01abde80dd018570f7590bf59fcb46a495e8c0c2
 #cgo CFLAGS: -I${SRCDIR}/../../third_party/parakeet.cpp/include
+#cgo CXXFLAGS: -std=c++17 -I${SRCDIR}/../../third_party/parakeet.cpp/src
 #cgo LDFLAGS: ${SRCDIR}/../../third_party/parakeet.cpp/build-release/libparakeet.a
 #cgo LDFLAGS: ${SRCDIR}/../../third_party/parakeet.cpp/build-release/third_party/ggml/src/libggml.a
 #cgo LDFLAGS: ${SRCDIR}/../../third_party/parakeet.cpp/build-release/third_party/ggml/src/libggml-cpu.a
@@ -27,6 +28,8 @@ package parakeet
 #cgo LDFLAGS: -lc++ -lm -framework Accelerate -framework Metal -framework MetalKit -framework Foundation
 #include <stdlib.h>
 #include "parakeet_capi.h"
+
+void zee_parakeet_shutdown_backend(void);
 
 // ggml logs backend/pipeline chatter to stderr by default (~90 lines per
 // Metal run). Route it to a no-op. Declared here (not via ggml.h, which isn't
@@ -64,6 +67,23 @@ type Ctx struct {
 
 var hushOnce sync.Once
 
+// Parakeet shares one backend across all models. Freeing a model leaves
+// the backend's compute buffer registered with Metal. Release it before
+// Metal tears down its device, once all models and in-flight loads are gone.
+var backend struct {
+	sync.Mutex
+	users int
+}
+
+func releaseBackend() {
+	backend.Lock()
+	defer backend.Unlock()
+	backend.users--
+	if backend.users == 0 {
+		C.zee_parakeet_shutdown_backend()
+	}
+}
+
 // New loads a GGUF model from path. The returned Ctx must be Closed. It also
 // warms up: one throwaway transcribe so the backend's first-use init (pipeline
 // compilation on the GPU, buffer/kernel setup on the CPU) happens now rather
@@ -74,8 +94,12 @@ func New(path string) (*Ctx, error) {
 	cPath := C.CString(path)
 	defer C.free(unsafe.Pointer(cPath))
 
+	backend.Lock()
+	backend.users++
+	backend.Unlock()
 	ptr := C.parakeet_capi_load(cPath)
 	if ptr == nil {
+		defer releaseBackend()
 		// load failures have no ctx, so pass NULL to last_error.
 		return nil, fmt.Errorf("parakeet: load %q: %s", path, C.GoString(C.parakeet_capi_last_error(nil)))
 	}
@@ -112,5 +136,6 @@ func (c *Ctx) Close() {
 	if c.ptr != nil {
 		C.parakeet_capi_free(c.ptr)
 		c.ptr = nil
+		releaseBackend()
 	}
 }

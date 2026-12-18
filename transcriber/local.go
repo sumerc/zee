@@ -33,11 +33,11 @@ type localEngine interface {
 // background too, so the UI never blocks).
 type localProvider struct {
 	mu       sync.Mutex // guards the fields below; held only briefly, never across a model load
-	loadMu   sync.Mutex // serializes load() so concurrent triggers can't double-load
+	loadMu   sync.Mutex // serializes model loads and Close
+	warmGen  uint64     // read under mu or loadMu, advanced by Close under both
 	modelID  string     // desired model
 	loadedID string     // model currently loaded ("" while unloaded or loading)
 	engine   localEngine
-	loadErr  error
 	lang     string
 
 	name      string                                      // provider name, e.g. "parakeet"
@@ -50,7 +50,7 @@ type localProvider struct {
 // newLocalProvider builds a provider around one engine and warms its default
 // model in the background so construction never blocks startup. The load holds
 // only loadMu (not mu) while it reads the model, so metadata accessors stay
-// responsive; the first session waits for it in Close via load()'s idempotent
+// responsive; the first session waits for it in Close via loadLocked's idempotent
 // fast path. A model that is not on disk surfaces at NewSession as an error, a
 // failed load at the session's Close.
 func newLocalProvider(name, defaultID, defaultLang string, hints bool,
@@ -66,7 +66,7 @@ func newLocalProvider(name, defaultID, defaultLang string, hints bool,
 		open:      open,
 		langsFor:  langsFor,
 	}
-	go p.load()
+	go p.warm(0)
 	return p
 }
 
@@ -135,23 +135,27 @@ func modelInfos(models []localmodel.Model, langsFor func(localmodel.Model) []Lan
 	return out
 }
 
-// load brings the engine in line with the desired modelID, freeing the previous
-// one. It's serialized by loadMu and idempotent: if the desired model is already
-// loaded it returns at once, so a session can call it to *wait out* an in-flight
-// background load without triggering a reload. The slow model read runs with mu
-// released, so GetModel/SetLanguage/etc. never block on it.
-func (p *localProvider) load() {
+// A warmup queued before Close can acquire loadMu after Close returns.
+// Discard it instead of reopening a model the caller just released.
+func (p *localProvider) warm(gen uint64) {
 	p.loadMu.Lock()
 	defer p.loadMu.Unlock()
+	if gen == p.warmGen {
+		p.loadLocked()
+	}
+}
 
+// loadLocked brings the engine in line with modelID. The caller holds loadMu.
+// Release mu during the slow read so metadata access stays responsive.
+func (p *localProvider) loadLocked() (localEngine, error) {
 	p.mu.Lock()
 	want := p.modelID
-	if p.engine != nil && p.loadedID == want {
-		p.mu.Unlock()
-		return
-	}
 	old := p.engine
-	p.engine, p.loadedID, p.loadErr = nil, "", nil
+	if old != nil && p.loadedID == want {
+		p.mu.Unlock()
+		return old, nil
+	}
+	p.engine, p.loadedID = nil, ""
 	p.mu.Unlock()
 
 	if old != nil {
@@ -171,8 +175,9 @@ func (p *localProvider) load() {
 	}
 
 	p.mu.Lock()
-	p.engine, p.loadErr, p.loadedID = eng, err, want
+	p.engine, p.loadedID = eng, want
 	p.mu.Unlock()
+	return eng, err
 }
 
 // resolve maps a desired model ID to the file this engine loads, and fails if
@@ -266,11 +271,12 @@ func (p *localProvider) SetModel(id string) {
 	p.mu.Lock()
 	same := id == p.modelID
 	p.modelID = id
+	gen := p.warmGen
 	p.mu.Unlock()
 	if same {
 		return
 	}
-	go p.load()
+	go p.warm(gen)
 }
 
 // Transcribe decodes a WAV file to PCM and runs one batch inference, satisfying
@@ -325,20 +331,9 @@ func (p *localProvider) NewSession(_ context.Context, cfg SessionConfig) (Sessio
 // readyEngine returns the engine for the desired model, waiting out an
 // in-flight load (or loading now, after a Close or a failed load).
 func (p *localProvider) readyEngine() (localEngine, error) {
-	p.load()
-	p.mu.Lock()
-	eng, err := p.engine, p.loadErr
-	p.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	// A concurrent SetModel/Close between load() returning and the read above
-	// can null the engine with no error recorded. Refuse rather than hand the
-	// session a nil engine (which would panic mid-dictation).
-	if eng == nil {
-		return nil, fmt.Errorf("%s: model %q is reloading, try again", p.name, p.GetModel())
-	}
-	return eng, nil
+	p.loadMu.Lock()
+	defer p.loadMu.Unlock()
+	return p.loadLocked()
 }
 
 // Close frees the loaded model. It waits out any in-flight background load
@@ -348,8 +343,9 @@ func (p *localProvider) Close() {
 	p.loadMu.Lock()
 	defer p.loadMu.Unlock()
 	p.mu.Lock()
+	p.warmGen++
 	eng := p.engine
-	p.engine, p.loadedID, p.loadErr = nil, "", nil
+	p.engine, p.loadedID = nil, ""
 	p.mu.Unlock()
 	if eng != nil {
 		eng.Close()
