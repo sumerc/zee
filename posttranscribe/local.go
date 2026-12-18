@@ -135,14 +135,24 @@ func unloadLocal() {
 	}
 }
 
+// The stock polish prompt can translate technical terms when it shortens
+// mixed-language speech. Prefer the speaker's tokens for that prompt only.
+// Profiles are editable, so the name alone doesn't tell us what it does.
+func localCopyBias(c config.PostTranscribe) float32 {
+	if c.Active == "polish" && c.Profiles[c.Active].Prompt == Defaults()["polish"].Prompt {
+		return 2
+	}
+	return 0
+}
+
 // completeLocal runs one rewrite on the local model. It has no timeout: a
 // llama generation cannot be cut short, and maxTokens bounds it instead.
-func completeLocal(m localmodel.Model, system, text string, maxTokens int) (string, error) {
+func completeLocal(m localmodel.Model, system, text string, maxTokens int, copyBias float32) (string, error) {
 	l, err := loadLocal(m)
 	if err != nil {
 		return "", err
 	}
-	out, err := l.Generate(gemma4Prompt(system, userMessage(text)), maxTokens)
+	out, err := l.Generate(gemma4Prompt(system, userMessage(text)), maxTokens, copyBias)
 	if err != nil {
 		return "", err
 	}

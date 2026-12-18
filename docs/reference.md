@@ -84,10 +84,13 @@ works with any provider for the transcription itself.
   `com.anthropic.claudefordesktop`) and runs the first profile, by name, with
   an `applications` word found in either, ignoring case. When none matches, the transcript is pasted as spoken. The
   overlay tag shows the profile it picked.
-- `profiles` — every profile, by name. zee writes its defaults, `clean` (the
-  cleanup alone, tone untouched) and `polish` (also concise: repeats and
-  restarts dropped, sentences kept; not yet measured), here the first time, and from then on this is the only copy: edit a prompt, add a profile, or
-  delete one in the settings window's **Profiles** tab. Each profile has:
+- `profiles` — zee starts with `clean` to fix errors while keeping your tone
+  and `polish` to also remove repetition and false starts. With the default
+  `polish` prompt, local Gemma favors words from the current transcript.
+  This helps preserve technical terms in mixed-language speech, but it can
+  also preserve a misheard word. Editing the prompt or renaming the profile
+  disables this preference. You can edit, add or delete profiles in the
+  settings window's **Profiles** tab.
   - `prompt` (required) — the whole system prompt the model gets, a template
     with the variables below. The transcript itself is sent as the user turn.
   - `description` — the short text under the profile's name in **Profiles**.

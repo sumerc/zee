@@ -464,7 +464,7 @@ func rewrite(c config.PostTranscribe, hints, lang, text string, localTokens int)
 		return "", err
 	}
 	if isLocal {
-		return completeLocal(m, system, text, localTokens)
+		return completeLocal(m, system, text, localTokens, localCopyBias(c))
 	}
 	provider := Provider(c)
 	if provider == ProviderCommand {

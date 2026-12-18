@@ -37,6 +37,28 @@ func TestLocalPrompt(t *testing.T) {
 	}
 }
 
+func TestLocalCopyBias(t *testing.T) {
+	c := config.PostTranscribe{Active: "polish", Profiles: Defaults()}
+	if got := localCopyBias(c); got != 2 {
+		t.Fatalf("stock polish bias = %v, want 2", got)
+	}
+	p := c.Profiles["polish"]
+	p.Applications = []string{"editor"}
+	c.Profiles["polish"] = p
+	c.Active = Auto
+	if got := localCopyBias(ForApp(c, "Editor", "")); got != 2 {
+		t.Errorf("auto-selected polish bias = %v, want 2", got)
+	}
+	c.Profiles["custom"] = p
+	c.Profiles["polish"] = config.Profile{Prompt: "Translate into French."}
+	for _, name := range []string{"polish", "custom", "clean"} {
+		c.Active = name
+		if got := localCopyBias(c); got != 0 {
+			t.Errorf("bias for %q = %v, want 0", name, got)
+		}
+	}
+}
+
 // TestProvider: the provider picks the backend and its default model, and a
 // model that does not fit the provider is an error, not a request to Groq.
 func TestProvider(t *testing.T) {
