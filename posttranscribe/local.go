@@ -1,6 +1,7 @@
 package posttranscribe
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"sync"
 	"time"
@@ -135,12 +136,18 @@ func unloadLocal() {
 	}
 }
 
-// The stock polish prompt can translate technical terms when it shortens
-// mixed-language speech. Prefer the speaker's tokens for that prompt only.
-// Profiles are editable, so the name alone doesn't tell us what it does.
+// Zee saves profiles once. Match the exact polish templates shipped in
+// defaults.json, including older copies still in config.json. When the
+// template changes, add its SHA-256 here and keep the previous entries.
 func localCopyBias(c config.PostTranscribe) float32 {
-	if c.Active == "polish" && c.Profiles[c.Active].Prompt == Defaults()["polish"].Prompt {
-		return 2
+	if c.Active != "polish" {
+		return 0
+	}
+	const polishCopyBias = 2
+	switch fmt.Sprintf("%x", sha256.Sum256([]byte(c.Profiles[c.Active].Prompt))) {
+	case "f831ea8c9cff0f15bf6b10789e9f0002647c9903c50ba305df91d62758e57922", // 2d4a070
+		"276edf9820b34bda74a353aa75adbe5327b459aa3c526ac1bd6acd90691ad637": // 54052f9
+		return polishCopyBias
 	}
 	return 0
 }
