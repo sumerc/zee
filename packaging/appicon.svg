@@ -6,39 +6,12 @@
       <stop offset="1" stop-color="#000" stop-opacity="0.12"/>
     </radialGradient>
   </defs>
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="#1F9A97"/>
-  <rect x="180" y="180" width="664" height="664" rx="110" fill="#F3EBDA"/>
-  <g fill="#D8A23A">
-    <rect x="494" y="122" width="36" height="36" transform="rotate(45 512 140)"/>
-    <rect x="494" y="866" width="36" height="36" transform="rotate(45 512 884)"/>
-    <rect x="122" y="494" width="36" height="36" transform="rotate(45 140 512)"/>
-    <rect x="866" y="494" width="36" height="36" transform="rotate(45 884 512)"/>
-  </g>
-  <g fill="#1D3E8A">
-    <rect x="311" y="277" width="62" height="62" rx="5"/>
-    <rect x="447" y="277" width="62" height="62" rx="5"/>
-    <rect x="583" y="277" width="62" height="62" rx="5"/>
-    <rect x="651" y="345" width="62" height="62" rx="5"/>
-    <rect x="583" y="413" width="62" height="62" rx="5"/>
-    <rect x="515" y="481" width="62" height="62" rx="5"/>
-    <rect x="447" y="549" width="62" height="62" rx="5"/>
-    <rect x="379" y="617" width="62" height="62" rx="5"/>
-    <rect x="311" y="685" width="62" height="62" rx="5"/>
-    <rect x="447" y="685" width="62" height="62" rx="5"/>
-    <rect x="583" y="685" width="62" height="62" rx="5"/>
-  </g>
-  <g fill="#2A4FA6">
-    <rect x="379" y="277" width="62" height="62" rx="5"/>
-    <rect x="515" y="277" width="62" height="62" rx="5"/>
-    <rect x="651" y="277" width="62" height="62" rx="5"/>
-    <rect x="583" y="345" width="62" height="62" rx="5"/>
-    <rect x="515" y="413" width="62" height="62" rx="5"/>
-    <rect x="447" y="481" width="62" height="62" rx="5"/>
-    <rect x="379" y="549" width="62" height="62" rx="5"/>
-    <rect x="311" y="617" width="62" height="62" rx="5"/>
-    <rect x="379" y="685" width="62" height="62" rx="5"/>
-    <rect x="515" y="685" width="62" height="62" rx="5"/>
-    <rect x="651" y="685" width="62" height="62" rx="5"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#F3EBDA"/>
+  <g transform="translate(192 192) scale(20)">
+    <path fill="#1D3E8A" fill-rule="evenodd" d="
+      M16 0L20.7 4.7H27.3V11.3L32 16L27.3 20.7V27.3H20.7L16 32L11.3 27.3H4.7V20.7L0 16L4.7 11.3V4.7H11.3Z
+      M10 8H23V11L14 21H23V23L22 24H9V21L18 11H9V9Z"/>
+    <path fill="#DFA733" d="M6 14L8 16L6 18L4 16Z M26 14L28 16L26 18L24 16Z"/>
   </g>
   <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#glaze)"/>
 </svg>
