@@ -1,6 +1,8 @@
 package posttranscribe
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +36,40 @@ func TestLocalPrompt(t *testing.T) {
 	p := gemma4Prompt("S", "U")
 	if p != "<|turn>system\nS<turn|>\n<|turn>user\nU<turn|>\n<|turn>model\n" {
 		t.Errorf("gemma4Prompt = %q", p)
+	}
+}
+
+func TestLocalCopyBias(t *testing.T) {
+	data, err := os.ReadFile("testdata/polish-2d4a070.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved config.PostTranscribe
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]config.Profile{"current": Defaults()["polish"], "previous": saved.Profiles["polish"]} {
+		t.Run(name, func(t *testing.T) {
+			c := defaults("polish")
+			p.Applications = []string{"editor"}
+			c.Profiles["polish"] = p
+			if got := localCopyBias(c); got != 2 {
+				t.Errorf("stock polish bias = %v, want 2", got)
+			}
+			c.Active = Auto
+			if got := localCopyBias(ForApp(c, "Editor", "")); got != 2 {
+				t.Errorf("auto-selected polish bias = %v, want 2", got)
+			}
+			c.Profiles["custom"] = p
+			p.Prompt += " "
+			c.Profiles["polish"] = p
+			for _, profile := range []string{"polish", "custom", "clean"} {
+				c.Active = profile
+				if got := localCopyBias(c); got != 0 {
+					t.Errorf("bias for %q = %v, want 0", profile, got)
+				}
+			}
+		})
 	}
 }
 

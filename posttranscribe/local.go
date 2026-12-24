@@ -1,6 +1,7 @@
 package posttranscribe
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"sync"
 	"time"
@@ -135,14 +136,30 @@ func unloadLocal() {
 	}
 }
 
+// Zee saves profiles once. Match the exact polish templates shipped in
+// defaults.json, including older copies still in config.json. When the
+// template changes, add its SHA-256 here and keep the previous entries.
+func localCopyBias(c config.PostTranscribe) float32 {
+	if c.Active != "polish" {
+		return 0
+	}
+	const polishCopyBias = 2
+	switch fmt.Sprintf("%x", sha256.Sum256([]byte(c.Profiles[c.Active].Prompt))) {
+	case "f831ea8c9cff0f15bf6b10789e9f0002647c9903c50ba305df91d62758e57922", // 2d4a070
+		"276edf9820b34bda74a353aa75adbe5327b459aa3c526ac1bd6acd90691ad637": // 54052f9
+		return polishCopyBias
+	}
+	return 0
+}
+
 // completeLocal runs one rewrite on the local model. It has no timeout: a
 // llama generation cannot be cut short, and maxTokens bounds it instead.
-func completeLocal(m localmodel.Model, system, text string, maxTokens int) (string, error) {
+func completeLocal(m localmodel.Model, system, text string, maxTokens int, copyBias float32) (string, error) {
 	l, err := loadLocal(m)
 	if err != nil {
 		return "", err
 	}
-	out, err := l.Generate(gemma4Prompt(system, userMessage(text)), maxTokens)
+	out, err := l.Generate(gemma4Prompt(system, userMessage(text)), maxTokens, copyBias)
 	if err != nil {
 		return "", err
 	}

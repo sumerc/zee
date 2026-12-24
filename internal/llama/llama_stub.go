@@ -18,7 +18,7 @@ var errUnavailable = errors.New("llama: local LLM inference is not compiled in o
 func Load(string) (*Model, error) { return nil, errUnavailable }
 
 // Generate always fails on this platform.
-func (*Model) Generate(string, int) (string, error) { return "", errUnavailable }
+func (*Model) Generate(string, int, float32) (string, error) { return "", errUnavailable }
 
 // Touch is a no-op on this platform.
 func (*Model) Touch() (pages, cold int) { return 0, 0 }

@@ -19,10 +19,10 @@ func TestGenerate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	prompt := "<|turn>system\nReply with the cleaned text only.<turn|>\n<|turn>user\nhello their how are you<turn|>\n<|turn>model\n"
+	prompt := "<|turn>system\nReply with the cleaned text only.<turn|>\n<|turn>user\n<transcript>\nhello their how are you\n</transcript><turn|>\n<|turn>model\n"
 	var replies [2]string
 	for i := range replies {
-		out, err := m.Generate(prompt, 64)
+		out, err := m.Generate(prompt, 64, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,7 +37,15 @@ func TestGenerate(t *testing.T) {
 	if replies[0] != replies[1] {
 		t.Errorf("replies differ: %q, %q", replies[0], replies[1])
 	}
-	if out, err := m.Generate(prompt, 2); err == nil {
+	// An extreme bias keeps the model on transcript tokens, excluding the
+	// end token. Reusing the cached prompt must not reuse the sampler.
+	if _, err := m.Generate(prompt, 64, 1000); err == nil || !strings.Contains(err.Error(), "token limit") {
+		t.Fatalf("strong copy bias: got %v, want token limit", err)
+	}
+	if out, err := m.Generate(prompt, 64, 0); err != nil || out != replies[0] {
+		t.Errorf("after biased generation: got %q, %v, want %q", out, err, replies[0])
+	}
+	if out, err := m.Generate(prompt, 2, 0); err == nil {
 		t.Errorf("a reply cut off at 2 tokens returned %q, want an error", out)
 	}
 	pages, cold := m.Touch()
