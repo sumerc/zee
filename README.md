@@ -24,8 +24,9 @@
 - **Real-time streaming** — with a streaming model (Deepgram Nova-3), words appear and paste as you speak.
 - **Sub-second fast** — under **~500 ms** from key release to clipboard, for most models, cloud ones included.
 - **Auto-paste** — the transcript pastes into the focused window.
+- **Post-processing** — optionally clean up or tighten each transcript before it pastes, with a profile per app. Runs on-device with **Gemma 4 E2B**, or through Groq, OpenAI or your own command. Off by default.
 - **Silence detection** — VAD warns when nothing is heard.
-- **Providers, switchable at runtime** — local Parakeet and Whisper, plus Groq, OpenAI, Mistral, ElevenLabs and Deepgram, all from the menu bar.
+- **Providers, switchable at runtime** — local Parakeet and Whisper, plus Groq, OpenAI, Mistral, ElevenLabs and Deepgram, all from the settings window.
 - **Cross-platform** — minimal dependencies, pure Go where possible.
   - [x] macOS (Apple Silicon)
   - [ ] Linux — planned

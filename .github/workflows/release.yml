@@ -45,8 +45,32 @@ jobs:
         with:
           go-version: '1.26'
 
+      # Cache the prefetch models so the local-model tests run without
+      # downloading them every time. make download-models writes them to
+      # models/local/<localmodel.Version>; the key follows the registry, so a
+      # new version or file invalidates it.
+      - name: Cache local models
+        uses: actions/cache@v4
+        with:
+          path: models/local
+          key: local-models-${{ hashFiles('localmodel/localmodel.go') }}
+
+      - name: Download local models
+        run: make download-models
+
+      # download-models only warns when a fetch fails, so a missing model would
+      # be cached and its tests would skip silently until localmodel.go changes.
+      # Fail instead: actions/cache saves only after a job that succeeds.
+      - name: Check the prefetch models are present
+        run: |
+          v=$(sed -n 's/^const Version = "\(.*\)"/\1/p' localmodel/localmodel.go)
+          awk '!/^#/ && $3=="true" {print $1}' localmodel/manifest.txt | while read -r f; do
+            test -s "models/local/$v/$f" || { echo "missing model: $f"; exit 1; }
+          done
+
       - name: Integration tests
         env:
+          ZEE_REQUIRE_WHISPER_MODEL: '1'
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
         run: make test-integration
