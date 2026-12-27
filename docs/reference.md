@@ -211,7 +211,11 @@ make build        # engines (cmake) + binary; first run fetches the default mode
 make app          # macOS DMG
 ```
 
-The submodule, static libraries, and models are all handled by `make build`.
+`make build` prepares the submodules, static libraries and bundled models.
+For DMG builds, `make app` uses the Command Line Tools’ Python and pip
+to install the pinned packages in `packaging/dmg-requirements.txt` in a
+temporary folder. The build sets the Finder window layout without opening
+Finder.
 
 ## Testing
 

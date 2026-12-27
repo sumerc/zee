@@ -1,21 +1,44 @@
 <p align="center">
-  <img src="packaging/appicon.svg" alt="zee" width="180"><br>
-  <strong>zee</strong><br><br>
+  <img src="packaging/appicon.svg" alt="" width="112"><br>
+  <strong>Zee</strong><br><br>
   Voice transcription that stays out of your way.<br>
-  <strong>Runs fully on-device — no account, no API key, no network.</strong><br>
-  Local Parakeet and Whisper on Metal, or Groq, OpenAI, Mistral, ElevenLabs and Deepgram.<br>
-  Push-to-talk, tap-to-toggle, or real-time streaming. Pure Go. Sub-second fast.<br><br>
-  <a href="https://github.com/sumerc/zee/actions/workflows/ci.yml"><img src="https://github.com/sumerc/zee/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/sumerc/zee/releases/latest"><img src="https://img.shields.io/github/v/release/sumerc/zee?color=success" alt="Latest release"></a>
-  <img src="https://img.shields.io/github/go-mod/go-version/sumerc/zee?logo=go&logoColor=white&color=00ADD8" alt="Go version">
-  <img src="https://img.shields.io/badge/platform-macOS-lightgrey?logo=apple" alt="macOS">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
-  <a href="https://freepalestine.dev"><img src="https://freepalestine.dev/badge?t=d&u=0&r=1" alt="From the river to the sea, Palestine will be free"></a>
+  <strong>Private. Offline. Instant.</strong><br>
+  Or use your own API key with one of five cloud providers.<br><br>
+  <a href="https://github.com/sumerc/zee/releases"><strong>Download for macOS</strong></a> ·
+  <a href="#install">Installation</a> ·
+  <a href="docs/reference.md">Reference</a>
 </p>
 
-<p align="center">
-  <img src="zee-on-action.gif" alt="zee in action" width="600">
-</p>
+[![Zee Settings showing automatic post-processing profiles and the speech model menu](docs/images/settings.png)](docs/images/settings.png)
+
+## Inside Zee
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/transcribe.png"><img src="docs/images/transcribe.png" alt="Whisper selected in the list of local and cloud speech models"></a><br>
+      <strong>Transcribe</strong><br>
+      Choose Whisper to detect your language automatically.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/post-processing.png"><img src="docs/images/post-processing.png" alt="Gemma automatically uses different profiles for Slack and Mail"></a><br>
+      <strong>Post-processing</strong><br>
+      Clean up a Slack message or polish an email automatically.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/setup.png"><img src="docs/images/setup.png" alt="Setup shows a sample transcript and successful microphone, shortcut, transcription and auto-paste checks"></a><br>
+      <strong>Setup</strong><br>
+      Try your shortcut and check what Zee heard.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/dictation.png"><img src="docs/images/dictation.png" alt="Zee’s red recording meter above a note about a weekend in Istanbul"></a><br>
+      <strong>Dictation</strong><br>
+      Hold <kbd>Option</kbd> + <kbd>Space</kbd> to speak. Release to paste.
+    </td>
+  </tr>
+</table>
 
 ## Highlights
 
@@ -34,10 +57,20 @@
 
 ## Install
 
-1. On an Apple Silicon Mac, download **`Zee-<version>.dmg`** from the
-   [latest release](https://github.com/sumerc/zee/releases/latest).
-2. Open the DMG and drag **Zee** to **Applications**.
+1. On an Apple Silicon Mac, download **`Zee-<version>.dmg`** from
+   [Releases](https://github.com/sumerc/zee/releases). The setup window and
+   bundled speech models are available from **v0.6.0-rc.1** onward.
+2. Quit Zee if it’s running. Open the DMG and drag **Zee** to **Applications**.
+   Choose **Replace** if you already have Zee.
 3. Open **Zee** from **Applications**.
+
+<p align="center">
+  <img src="docs/images/install.png" width="600" alt="Drag the Zee icon on the left to the Applications folder on the right.">
+</p>
+
+Replacing Zee keeps your settings and downloaded models. If macOS asks
+for access again, Zee loads your saved choices. Restore the missing
+permissions and confirm a short dictation test.
 
 ### If macOS cannot verify the developer
 
@@ -58,7 +91,9 @@ xattr -dr com.apple.quarantine "/Applications/Zee.app"
 1. **Permissions** — Allow Microphone. For Auto-paste, click **Allow** and
    enable Zee in the privacy pane shown in Setup. If Zee is missing, click
    **+** and select **Zee** in **Applications**. You can also drag the
-   floating icon into the list.
+   floating icon into the list. If Zee is already enabled but Auto-paste
+   still has no access, select Zee, click **−**, drag Zee back into the
+   list and enable it again.
 2. **Test** — Choose a microphone. Use **Option + Space** or click
    **Record shortcut** to set your own. Hold the shortcut, speak, then
    release it. Check the transcript and try again if needed.
@@ -105,8 +140,8 @@ menu shows progress and lets you reopen the window.
 When the update is ready, choose **Install and Restart** or **Later**.
 Zee finishes the current dictation before restarting. It copies only new
 or changed bundled models and keeps your settings and optional downloads.
-In-app updates need no Terminal commands. Zee skips the dictation test and
-asks only for permissions that macOS needs you to grant again.
+In-app updates need no Terminal commands. If all permissions are still
+valid and setup is complete, Zee returns to the menu bar.
 
 ## Docs
 
@@ -116,3 +151,12 @@ asks only for permissions that macOS needs you to grant again.
 ## About
 
 Started as a vibe-coding project but turned into a standalone app I use daily for all my speech-to-text. Built with AI, ❤️, and care — the kind of polish you get when you actually use the thing you're building.
+
+<p align="center">
+  <a href="https://github.com/sumerc/zee/actions/workflows/ci.yml"><img src="https://github.com/sumerc/zee/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/sumerc/zee/releases/latest"><img src="https://img.shields.io/github/v/release/sumerc/zee?color=success" alt="Latest release"></a>
+  <img src="https://img.shields.io/github/go-mod/go-version/sumerc/zee?logo=go&logoColor=white&color=00ADD8" alt="Go version">
+  <img src="https://img.shields.io/badge/platform-macOS-lightgrey?logo=apple" alt="macOS">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
+  <a href="https://freepalestine.dev"><img src="https://freepalestine.dev/badge?t=d&u=0&r=1" alt="From the river to the sea, Palestine will be free"></a>
+</p>

@@ -55,11 +55,14 @@ if [[ -n "${4:-}" ]]; then
 	ditto -c -k --sequesterRsrc --keepParent "$APP" "$4"
 fi
 
-ln -s /Applications "$STAGING/Applications"
-
-hdiutil create -volname "Zee $VERSION" \
-	-srcfolder "$STAGING" \
-	-ov -format UDZO \
-	"$OUTPUT"
+# Write Finder's layout without launching Finder on a release runner.
+# Keep the packaging tools outside the signed app and the user's Python.
+/usr/bin/python3 -m pip --disable-pip-version-check install --quiet \
+	--target "$STAGING/tools" --only-binary=:all: --require-hashes \
+	-r "$SCRIPT_DIR/dmg-requirements.txt"
+PYTHONPATH="$STAGING/tools" /usr/bin/python3 -s -m dmgbuild \
+	-s "$SCRIPT_DIR/dmg-settings.py" \
+	-D app="$APP" -D background="$SCRIPT_DIR/installer.png" \
+	"Zee $VERSION" "$OUTPUT"
 
 echo "Created $OUTPUT"
