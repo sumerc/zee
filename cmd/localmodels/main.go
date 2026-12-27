@@ -1,16 +1,19 @@
 // Command localmodels is the CLI face of the localmodel registry
-// (localmodel.go, the single source of truth). Two verbs, both thin projections
-// of that registry:
+// (localmodel.go, the single source of truth).
 //
 //	localmodels download   fetch the prefetch models into the dev folder
 //	                       (models/local/<Version>); used by `make build`.
+//	localmodels bundle APP copy and verify the default models before signing.
 //	localmodels manifest   print the registry as flat text (filename, sha256,
 //	                       prefetch) — written to localmodel/manifest.txt by
 //	                       `make manifest`, which install.sh reads.
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -25,12 +28,58 @@ func main() {
 	switch cmd {
 	case "download":
 		download()
+	case "bundle":
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stderr, "usage: localmodels bundle <app>")
+			os.Exit(2)
+		}
+		if err := bundle(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "manifest":
 		fmt.Print(localmodel.Manifest())
 	default:
-		fmt.Fprintln(os.Stderr, "usage: localmodels <download|manifest>")
+		fmt.Fprintln(os.Stderr, "usage: localmodels <download|bundle|manifest>")
 		os.Exit(2)
 	}
+}
+
+// Only write to a new directory in a staging bundle. A missing or corrupt
+// model must stop packaging even when the best-effort dev download failed.
+func bundle(app string) error {
+	dir := localmodel.BundleDir(app)
+	if err := os.Mkdir(dir, 0755); err != nil {
+		return err
+	}
+	for _, m := range localmodel.All() {
+		if !m.PreFetch {
+			continue
+		}
+		src, err := os.Open(filepath.Join("models", "local", localmodel.Version, m.Filename))
+		if err != nil {
+			return err
+		}
+		defer src.Close()
+		dst, err := os.OpenFile(filepath.Join(dir, m.Filename), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err != nil {
+			return err
+		}
+		h := sha256.New()
+		n, err := io.Copy(io.MultiWriter(dst, h), src)
+		closeErr := dst.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if n != m.SizeBytes || hex.EncodeToString(h.Sum(nil)) != m.SHA256 {
+			return fmt.Errorf("invalid model %s: size or SHA-256 mismatch", m.Filename)
+		}
+		fmt.Println("Bundled", m.Filename)
+	}
+	return nil
 }
 
 // download fetches the mandatory (PreFetch) models into the versioned dev folder.

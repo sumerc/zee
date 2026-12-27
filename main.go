@@ -28,6 +28,7 @@ import (
 	"zee/encoder"
 	"zee/focus"
 	"zee/hotkey"
+	"zee/localmodel"
 	"zee/log"
 	"zee/login"
 	"zee/overlay"
@@ -184,8 +185,7 @@ func gracefulShutdown() {
 	})
 }
 
-// runUpdate is the `zee update` verb: check, download+verify+swap, then hand
-// off to setup. It returns the process exit code.
+// The CLI uses the same DMG and launches the same permission check.
 func runUpdate() int {
 	if version == "dev" {
 		fmt.Println("Dev build — cannot check for updates.")
@@ -202,25 +202,29 @@ func runUpdate() int {
 		return 0
 	}
 	fmt.Printf("Updating %s → %s...\n", version, rel.Version)
-	app, err := update.Install(*rel)
+	_, err = update.Install(*rel)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return 1
 	}
-	// The swap changed the (ad-hoc) code signature, so macOS dropped the TCC
-	// grants — setup re-grants and re-verifies as the new binary. Its exit code
-	// is the update's: an updated app that can't hear is not a successful update.
-	fmt.Println("Update installed. macOS resets permissions when the app changes — running setup to restore them.")
-	code, err := setup.SpawnSetupAt(app)
-	if err != nil {
-		fmt.Printf("Zee %s is installed, but setup could not start: %v\n", rel.Version, err)
-		fmt.Printf("Run it manually: %s/Contents/MacOS/zee setup\n", app)
-		return 1
-	}
-	return code
+	fmt.Println("Update installed. Restarting Zee.")
+	return 0
 }
 
 func run() {
+	if setupTest == "yes" {
+		if len(os.Args) == 2 && os.Args[1] == "--update-preview" {
+			previewUpdate()
+			return
+		}
+		runSetupTest()
+		return
+	}
+	if len(os.Args) == 1 || (os.Args[1] != "update" && os.Args[1] != "-version") {
+		if err := localmodel.SyncBundle(); err != nil {
+			fatal("Could not prepare offline speech models.\n\n%v", err)
+		}
+	}
 	// Bare subcommands, parsed before the flag set (like git/go verbs). The
 	// -setup flag below stays as an alias so install.sh and older docs keep
 	// working.
@@ -300,6 +304,23 @@ func run() {
 	if *setupFlag {
 		os.Exit(setup.Run())
 	}
+	// The first-run and permission repair windows precede the tray. Keep
+	// their diagnostics even if the user closes the window without saving.
+	if err := log.Init(); err != nil {
+		alert.Warn("Diagnostic logging will not work.\n\n" + err.Error())
+	}
+	// A Finder launch has no flags. CLI commands keep their own setup and
+	// headless behavior, including install.sh and integration tests.
+	if config.IsAppBundle() && len(os.Args) == 1 {
+		ready, err := firstRun(false)
+		if err != nil {
+			log.Errorf("setup failed: %v", err)
+			fatal("Zee could not start setup.\n\n%v", err)
+		}
+		if !ready {
+			return
+		}
+	}
 	// Load persistent settings, merge with CLI flags
 	cfg := loadConfig()
 	flagSet := map[string]bool{}
@@ -370,7 +391,7 @@ func run() {
 
 	// Restore saved provider/model or fall back to auto-detection
 	if cfg.Provider != "" {
-		if p, ok := providerByName(cfg.Provider); ok && p.Available() {
+		if p, ok := providerByName(cfg.Provider); ok && (p.Available() || p.Status(cfg.Model).Ready) {
 			activeTranscriber = p.New()
 			if cfg.Model != "" {
 				activeTranscriber.SetModel(cfg.Model)
@@ -404,11 +425,7 @@ func run() {
 	activeTranscriber.SetLanguage(*langFlag)
 
 	log.SetTranscribeEnabled(*debugTranscribeFlag || config.Get().SaveRecordings)
-	if err := log.Init(); err != nil {
-		alert.Warn("Diagnostic logging will not work.\n\n" + err.Error())
-	} else {
-		log.SessionStart(activeTranscriber.Name(), activeFormat, activeFormat)
-	}
+	log.SessionStart(activeTranscriber.Name(), activeFormat, activeFormat)
 
 	if *testFlag {
 		args := flag.Args()
@@ -571,6 +588,7 @@ func run() {
 	tray.OnSettings(openSettings)
 	tray.SetHotkeyLabel(cfg.Hotkey.OrDefault().Display())
 
+	tray.OnCheckUpdate(openUpdate)
 	trayQuit := tray.Init()
 
 	// Poll for device changes (hotplug)
@@ -616,30 +634,6 @@ func run() {
 		}
 	}()
 
-	// Notify-only: the tray never installs. Updating swaps the bundle, which
-	// resets the TCC grants (ad-hoc signature) and requires the interactive
-	// setup re-grant — a terminal flow the running tray app can't host.
-	tray.OnCheckUpdate(func() {
-		go func() {
-			rel, err := update.CheckLatest(version)
-			if err != nil {
-				alert.Warn("Could not check for updates:\n" + err.Error())
-				return
-			}
-			if rel == nil {
-				alert.Info("You're on the latest version (" + version + ")")
-				return
-			}
-			cmd := "/Applications/Zee.app/Contents/MacOS/zee update"
-			if exe, err := os.Executable(); err == nil {
-				cmd = exe + " update"
-			}
-			alert.Info("Update available: " + version + " → " + rel.Version +
-				"\n\nQuit Zee (menu bar → Quit), then run in a terminal:\n\n" + cmd +
-				"\n\nThe update re-runs setup — macOS resets permissions when the app changes.")
-		}()
-	})
-
 	sigChan := make(chan os.Signal, 1)
 	shutdown.Notify(sigChan)
 	go func() {
@@ -659,7 +653,7 @@ func run() {
 		// brick every launch. If it wasn't the default, fall back to the
 		// default and warn — the user can re-bind from Settings…; only a failing
 		// default is fatal (nothing left to try).
-		const hotkeyFatal = "Failed to register hotkey: %v\n\nGrant Accessibility access in System Settings → Privacy & Security."
+		const hotkeyFatal = "Failed to register hotkey: %v\n\nCheck whether another app or a system shortcut uses these keys."
 		def := hotkey.DefaultCombo()
 		if cfg.Hotkey.OrDefault().Equal(def) {
 			fatal(hotkeyFatal, err)
@@ -673,6 +667,7 @@ func run() {
 		tray.SetError("Saved hotkey couldn't be registered — using " + def.Display() + ". Re-bind it in Settings… → General.")
 	}
 	defer hk.Unregister()
+	settingsHotkey = hk
 
 	sessions := make(chan recSession, 1)
 	go listenHotkey(hk, hotkey.LongPress(), sessions)
@@ -810,6 +805,10 @@ var settingsEdits = make(chan func())
 // settings saved. main sets it once the engine it changes is up; it runs on
 // the record loop.
 var editSettings func(settings.Change) (config.Settings, error)
+
+// Like editSettings, this is initialized before the record loop starts and
+// used only between recording cycles.
+var settingsHotkey hotkey.Hotkey
 
 // applyEdit applies change c to a copy of the settings, puts it into effect
 // with run, which corrects the copy where it could not, and saves the result
@@ -966,6 +965,18 @@ func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(sett
 		enc.Encode(rep)
 	}
 	reply(settings.Reply{Settings: config.Get()})
+	// The active global shortcut would intercept the same keys in the
+	// recorder. Restore it even if the window exits during capture.
+	paused := false
+	defer func() {
+		if paused {
+			edits <- func() {
+				if err := settingsHotkey.Register(); err != nil {
+					log.Errorf("restore shortcut: %v", err)
+				}
+			}
+		}
+	}()
 	sc := bufio.NewScanner(r)
 	sc.Buffer(nil, settingsLineMax)
 	for sc.Scan() {
@@ -980,8 +991,27 @@ func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(sett
 			}()
 			continue
 		}
+		if req.ShortcutCapture != nil && *req.ShortcutCapture && isRecording.Load() {
+			reply(settings.Reply{ID: req.ID, Settings: config.Get(), Err: "Finish dictation before recording a shortcut."})
+			continue
+		}
 		done := make(chan settings.Reply, 1)
 		edits <- func() {
+			if capture := req.ShortcutCapture; capture != nil {
+				rep := settings.Reply{ID: req.ID, Settings: config.Get()}
+				if *capture && !paused {
+					settingsHotkey.Unregister()
+					paused = true
+				} else if !*capture && paused {
+					if err := settingsHotkey.Register(); err != nil {
+						rep.Err = "Could not restore the shortcut. Choose another shortcut."
+					} else {
+						paused = false
+					}
+				}
+				done <- rep
+				return
+			}
 			s, err := edit(req.Change)
 			rep := settings.Reply{ID: req.ID, Settings: s}
 			if err != nil {
@@ -1283,7 +1313,11 @@ func ensureAutoPasteAccessibility() {
 	if permissions.HasAccessibility() || !accessibilityPoll.CompareAndSwap(false, true) {
 		return
 	}
-	alert.Warn("Auto-paste requires Accessibility permission.\n\nGrant access to Zee.app (or your terminal app if running from CLI) in:\nSystem Settings → Privacy & Security → Accessibility")
+	hint := "Enable your terminal app."
+	if config.IsAppBundle() {
+		hint = "Enable Zee or use + to select it from Applications."
+	}
+	alert.Warn("Auto-paste needs permission to control other apps.\n\nOpen System Settings → Privacy & Security → " + permissions.AccessibilityPane() + ". " + hint)
 	permissions.RequestAccessibility()
 	permissions.OpenAccessibilitySettings()
 

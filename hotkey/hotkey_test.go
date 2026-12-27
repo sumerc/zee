@@ -132,3 +132,18 @@ func TestPresets(t *testing.T) {
 		}
 	}
 }
+
+func TestSetupCanCancelWithKeyHeld(t *testing.T) {
+	hk := NewFake()
+	ended, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		WaitTestStop(hk, ended)
+		close(done)
+	}()
+	close(ended)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("setup is still waiting for a release after cancellation")
+	}
+}

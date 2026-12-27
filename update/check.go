@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"time"
 )
 
 type ghRelease struct {
@@ -18,18 +19,21 @@ type ghRelease struct {
 var describeSuffix = regexp.MustCompile(`-\d+-g[0-9a-f]{7,40}(-dirty)?$`)
 
 func CheckLatest(currentVersion string) (*Release, error) {
+	return checkLatest(currentVersion, fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", Repo))
+}
+
+func checkLatest(currentVersion, url string) (*Release, error) {
 	if currentVersion == "dev" || describeSuffix.MatchString(currentVersion) {
 		return nil, nil
 	}
 
-	url := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", Repo)
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
 	if err != nil {
 		return nil, err
 	}

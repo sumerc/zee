@@ -330,6 +330,17 @@ icns:
 app: build icns
 	packaging/mkdmg.sh zee $(VERSION) Zee-$(VERSION).dmg
 
+# Exercise the packaged release in isolation. Use a valid version even from
+# an untagged checkout. check-dmg also runs against the release job's own DMG.
+.PHONY: dmg-test check-dmg
+dmg-test: VERSION = v0.0.1-local
+dmg-test: app
+	$(MAKE) check-dmg VERSION=$(VERSION)
+
+check-dmg:
+	@test -s "Zee-$(VERSION).dmg"
+	ZEE_TEST_DMG="$(CURDIR)/Zee-$(VERSION).dmg" ZEE_TEST_VERSION="$(VERSION)" $(CGO_ENV) go test -count=1 -v -run '^Test(StageReleaseDMG|RejectBadDownload|RestartFailureRestoresApp|FailedRollbackSurvivesNextUpdate)$$' ./update
+
 clean:
 	rm -f zee zee-settings Zee-*.dmg
 
@@ -394,3 +405,13 @@ release:
 	case "$$confirm" in y|Y) ;; *) echo "aborted" && exit 1;; esac; \
 	git tag -a "v$$ver" -m "v$$ver"; \
 	git push origin "v$$ver"
+
+# Standalone first-run rehearsal. Launch it again from Finder for a fresh run.
+.PHONY: setup-test
+setup-test: whisper-lib llama-lib icns download-models
+	$(CGO_ENV) bash packaging/setup-test.sh
+
+# Same disposable identity, no production downloads, swaps or permission changes.
+.PHONY: update-test
+update-test: whisper-lib llama-lib icns download-models
+	$(CGO_ENV) bash packaging/setup-test.sh --update-preview

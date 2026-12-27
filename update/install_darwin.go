@@ -16,57 +16,129 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"zee/config"
 )
 
-var updateHTTPClient = &http.Client{Timeout: 10 * time.Minute}
+var updateHTTPClient = &http.Client{Timeout: time.Hour}
 
-// Install downloads, verifies, and swaps the release into place, returning
-// the installed bundle path. It does NOT relaunch: the app is ad-hoc signed,
-// so every update changes the cdhash and macOS drops the TCC grants — the
-// caller must hand off to `zee setup` (as the new binary) to re-grant and
-// re-verify, rather than relaunching into an app that can no longer hear.
+// Prepared is a verified copy on the same volume as the running app.
+// Until Install, the running app and its models are untouched.
+type Prepared struct {
+	work, installed, staged string
+}
+
+func (p *Prepared) Close() { os.RemoveAll(p.work) }
+
 func Install(rel Release) (string, error) {
-	if otherZeeRunning() {
-		return "", fmt.Errorf("another Zee instance is running; quit it before updating")
+	p, err := Prepare(rel, nil)
+	if err != nil {
+		return "", err
 	}
+	defer p.Close()
+	return p.Install()
+}
+
+// Prepare reports bytes received and the total (-1 if unknown). A total of
+// zero means the transfer finished and verification has started.
+func Prepare(rel Release, progress func(int64, int64)) (*Prepared, error) {
 	app, err := currentAppPath()
 	if err != nil {
-		return "", err
+		return nil, err
+	}
+	if otherZeeRunning() {
+		return nil, fmt.Errorf("quit other copies of Zee before updating")
 	}
 	sweepStaleStaging(filepath.Dir(app))
-	work, err := os.MkdirTemp(filepath.Dir(app), ".zee-update-")
+	return prepare(app, rel, rel.AssetURL(), rel.ChecksumsURL(), progress)
+}
+
+func prepare(app string, rel Release, assetURL, checksumsURL string, progress func(int64, int64)) (*Prepared, error) {
+	work, err := newStagingDir(filepath.Dir(app))
 	if err != nil {
-		return "", fmt.Errorf("stage update beside %s: %w", app, err)
+		return nil, fmt.Errorf("stage update beside %s: %w", app, err)
 	}
-	defer os.RemoveAll(work)
-
-	archive := filepath.Join(work, rel.AssetName())
-	if err := download(rel.AssetURL(), archive); err != nil {
-		return "", err
-	}
-	want, err := releaseChecksum(rel.ChecksumsURL(), rel.AssetName())
+	p := &Prepared{work, app, filepath.Join(work, "Zee.app")}
+	ready := false
+	defer func() {
+		if !ready {
+			p.Close()
+		}
+	}()
+	archive := filepath.Join(work, "update.dmg")
+	want, err := releaseChecksum(checksumsURL, rel.AssetName())
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if err := verifyChecksum(archive, want); err != nil {
-		return "", err
+	if err := download(assetURL, archive, progress); err != nil {
+		return nil, err
 	}
+	if progress != nil {
+		progress(0, 0)
+	}
+	if err := p.stage(archive, want, rel.Version); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(archive)
+	ready = true
+	return p, nil
+}
 
-	unpacked := filepath.Join(work, "unpacked")
-	if out, err := exec.Command("ditto", "-x", "-k", archive, unpacked).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("extract update: %w (%s)", err, strings.TrimSpace(string(out)))
+func (p *Prepared) stage(archive, checksum, version string) error {
+	if err := verifyChecksum(archive, checksum); err != nil {
+		return err
 	}
-	staged := filepath.Join(unpacked, "Zee.app")
-	if err := validateBundle(staged, rel.Version); err != nil {
-		return "", err
+	mount := filepath.Join(p.work, "mounted")
+	if err := os.Mkdir(mount, 0700); err != nil {
+		return err
 	}
+	if out, err := exec.Command("/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, archive).CombinedOutput(); err != nil {
+		return fmt.Errorf("open update: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	out, copyErr := exec.Command("/usr/bin/ditto", filepath.Join(mount, "Zee.app"), p.staged).CombinedOutput()
+	if msg, err := exec.Command("/usr/bin/hdiutil", "detach", mount).CombinedOutput(); err != nil {
+		return fmt.Errorf("eject update: %w (%s)", err, strings.TrimSpace(string(msg)))
+	}
+	if copyErr != nil {
+		return fmt.Errorf("copy update: %w (%s)", copyErr, strings.TrimSpace(string(out)))
+	}
+	return validateBundle(p.staged, version)
+}
 
-	backup := filepath.Join(work, "previous.app")
-	if err := swapBundles(app, staged, backup); err != nil {
+// Exchange both names in one filesystem operation. If Launch Services
+// rejects the new app immediately, put the previous one back.
+func (p *Prepared) Install() (string, error) {
+	if otherZeeRunning() {
+		return "", fmt.Errorf("quit other copies of Zee before installing")
+	}
+	return p.apply(func(app string) error {
+		out, err := exec.Command("/usr/bin/open", "-n", app).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w (%s)", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	})
+}
+
+func (p *Prepared) apply(relaunch func(string) error) (string, error) {
+	// After the swap, the work directory holds the previous app. Never
+	// sweep it on a later update if rollback or the process itself fails.
+	if err := os.Remove(filepath.Join(p.work, stagingMarker)); err != nil {
+		return "", fmt.Errorf("prepare app swap: %w", err)
+	}
+	if err := swapBundles(p.installed, p.staged); err != nil {
 		return "", err
 	}
-	return app, nil
+	if err := relaunch(p.installed); err != nil {
+		if rollbackErr := swapBundles(p.installed, p.staged); rollbackErr != nil {
+			// Never discard the last working copy on a failed rollback.
+			p.work = ""
+			return "", fmt.Errorf("restart failed: %w. Restore the previous app from %s: %v", err, p.staged, rollbackErr)
+		}
+		return "", fmt.Errorf("restart Zee: %w", err)
+	}
+	return p.installed, nil
 }
 
 func otherZeeRunning() bool {
@@ -94,22 +166,36 @@ func currentAppPath() (string, error) {
 	return app, nil
 }
 
-// sweepStaleStaging removes .zee-update-* work dirs a previous update could not
-// clean up (SIGKILL, power loss) — os.RemoveAll's defer never runs then, and
-// each orphan holds a full extracted bundle beside /Applications/Zee.app.
-// Best-effort: a dir belonging to a concurrently running updater would be in
-// use, but two updaters swapping the same bundle is already broken.
-func sweepStaleStaging(dir string) {
-	matches, err := filepath.Glob(filepath.Join(dir, ".zee-update-*"))
+const stagingMarker = ".zee-downloading"
+
+func newStagingDir(dir string) (string, error) {
+	work, err := os.MkdirTemp(dir, ".zee-update-")
 	if err != nil {
-		return
+		return "", err
 	}
-	for _, m := range matches {
-		os.RemoveAll(m)
+	if err := os.WriteFile(filepath.Join(work, stagingMarker), nil, 0600); err != nil {
+		os.RemoveAll(work)
+		return "", err
+	}
+	return work, nil
+}
+
+// Only interrupted downloads are disposable. Unmarked directories may
+// contain a previous installation needed for manual recovery.
+func sweepStaleStaging(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), ".zee-update-") {
+			continue
+		}
+		work := filepath.Join(dir, entry.Name())
+		if _, err := os.Stat(filepath.Join(work, stagingMarker)); err == nil {
+			os.RemoveAll(work)
+		}
 	}
 }
 
-func download(url, dest string) error {
+func download(url, dest string, progress func(int64, int64)) error {
 	resp, err := updateHTTPClient.Get(url)
 	if err != nil {
 		return fmt.Errorf("download update: %w", err)
@@ -124,7 +210,19 @@ func download(url, dest string) error {
 	}
 	defer f.Close()
 
-	if _, err := io.Copy(f, resp.Body); err != nil {
+	var total int64
+	var last time.Time
+	var src io.Reader = resp.Body
+	if progress != nil {
+		src = progressReader{resp.Body, func(n int) {
+			total += int64(n)
+			if time.Since(last) >= 150*time.Millisecond || total == resp.ContentLength {
+				progress(total, resp.ContentLength)
+				last = time.Now()
+			}
+		}}
+	}
+	if _, err := io.Copy(f, src); err != nil {
 		return fmt.Errorf("download update: %w", err)
 	}
 	return f.Sync()
@@ -193,17 +291,19 @@ func plistValue(path, key string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// swapBundles replaces installed with staged via two renames, restoring the
-// backup if the second rename fails. Once the swap succeeds the update is
-// committed — a later setup failure is a config problem, not grounds to roll
-// back a verified bundle.
-func swapBundles(installed, staged, backup string) error {
-	if err := os.Rename(installed, backup); err != nil {
-		return fmt.Errorf("back up current app: %w", err)
+func swapBundles(installed, staged string) error {
+	return unix.RenamexNp(installed, staged, unix.RENAME_SWAP)
+}
+
+type progressReader struct {
+	io.Reader
+	notify func(int)
+}
+
+func (r progressReader) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	if n > 0 {
+		r.notify(n)
 	}
-	if err := os.Rename(staged, installed); err != nil {
-		_ = os.Rename(backup, installed)
-		return fmt.Errorf("install updated app: %w", err)
-	}
-	return nil
+	return n, err
 }

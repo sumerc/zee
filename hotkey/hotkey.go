@@ -70,12 +70,27 @@ func AwaitRecord(hk Hotkey, longPress, timeout time.Duration) (stop <-chan struc
 // longPress on a quick tap means the keyup event arrived late (a stalled run
 // loop), which is what makes a tap misfire as a hold.
 func WaitStop(hk Hotkey, longPress time.Duration, ended <-chan struct{}, onToggle func()) (downToUp time.Duration, toggled bool) {
+	return waitStop(hk, longPress, ended, onToggle, nil)
+}
+
+// WaitTestStop is for a temporary shortcut. Unlike the tray, a test can
+// unregister while the key is still down and never receive the release.
+func WaitTestStop(hk Hotkey, ended <-chan struct{}) {
+	waitStop(hk, LongPress(), ended, nil, ended)
+}
+
+func waitStop(hk Hotkey, longPress time.Duration, ended <-chan struct{}, onToggle func(), cancel <-chan struct{}) (downToUp time.Duration, toggled bool) {
 	start := time.Now()
 	timer := time.NewTimer(longPress)
 	defer timer.Stop()
 	select {
+	case <-cancel:
+		return time.Since(start), false
 	case <-timer.C: // held: stop on release
-		<-hk.Keyup()
+		select {
+		case <-hk.Keyup():
+		case <-cancel:
+		}
 		return time.Since(start), false
 	case <-hk.Keyup(): // tap: toggle — stop on the next tap
 		downToUp = time.Since(start)
@@ -84,7 +99,10 @@ func WaitStop(hk Hotkey, longPress time.Duration, ended <-chan struct{}, onToggl
 		}
 		select {
 		case <-hk.Keydown():
-			<-hk.Keyup()
+			select {
+			case <-hk.Keyup():
+			case <-cancel:
+			}
 		case <-ended:
 		}
 		return downToUp, true

@@ -88,6 +88,15 @@ jobs:
         with:
           go-version: '1.26'
 
+      - name: Restore default speech models
+        uses: actions/cache/restore@v4
+        with:
+          path: models/local
+          key: local-models-${{ hashFiles('localmodel/localmodel.go') }}
+
+      - name: Fetch any missing speech models
+        run: make download-models
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:
@@ -107,6 +116,8 @@ jobs:
           test -n "$settings" || { echo "zee-settings binary not found"; find dist -type f; exit 1; }
           chmod +x "$bin" "$settings"
           SETTINGS_BINARY="$settings" packaging/mkdmg.sh "$bin" "$VERSION" "Zee-${VERSION}.dmg" "Zee-${VERSION}.zip"
+          make check-dmg VERSION="$VERSION"
           shasum -a 256 "Zee-${VERSION}.dmg" >> dist/checksums.txt
           shasum -a 256 "Zee-${VERSION}.zip" >> dist/checksums.txt
           gh release upload "$VERSION" "Zee-${VERSION}.dmg" "Zee-${VERSION}.zip" dist/checksums.txt --clobber
+          gh release edit "$VERSION" --draft=false

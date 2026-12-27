@@ -8,10 +8,10 @@
   </defs>
   <rect x="100" y="100" width="824" height="824" rx="185" fill="#F3EBDA"/>
   <g transform="translate(192 192) scale(20)">
-    <path fill="#1D3E8A" fill-rule="evenodd" d="
+    <path fill="#0E8F96" fill-rule="evenodd" d="
       M16 0L20.7 4.7H27.3V11.3L32 16L27.3 20.7V27.3H20.7L16 32L11.3 27.3H4.7V20.7L0 16L4.7 11.3V4.7H11.3Z
       M10 8H23V11L14 21H23V23L22 24H9V21L18 11H9V9Z"/>
-    <path fill="#DFA733" d="M6 14L8 16L6 18L4 16Z M26 14L28 16L26 18L24 16Z"/>
+    <path fill="#E6AD32" d="M6 14L8 16L6 18L4 16Z M26 14L28 16L26 18L24 16Z"/>
   </g>
   <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#glaze)"/>
 </svg>

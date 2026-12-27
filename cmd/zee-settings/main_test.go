@@ -13,7 +13,10 @@ import (
 
 	"zee/config"
 	"zee/hotkey"
+	"zee/localmodel"
+	"zee/posttranscribe"
 	"zee/settings"
+	"zee/setup"
 )
 
 // post sends one change to the API and returns the status and body.
@@ -275,5 +278,172 @@ func TestOpenHints(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "config.json")); err == nil {
 		t.Error("opening hints.txt wrote config.json")
+	}
+}
+
+func TestSetupHasNoModelConfiguration(t *testing.T) {
+	fakeZee(t, config.Settings{Device: "Test mic", Provider: "groq", Language: "tr", AutoPaste: true}, nil, nil)
+	setupMode = true
+	defer func() { setupMode = false }()
+	s := current()
+	if !s.Hotkey.Equal(hotkey.DefaultCombo()) || s.Hotkey.Label != "⌥Space" {
+		t.Fatalf("initial shortcut = %+v, want Option + Space", s.Hotkey)
+	}
+	if s.Device != "Test mic" || !s.AutoPaste || len(s.Hotkeys) == 0 || s.AccessibilityPane == "" {
+		t.Fatal("setup lost its dictation controls")
+	}
+	if s.Provider != "" || s.Language != "" || s.PostModel != "" ||
+		len(s.Providers)+len(s.PostChoices)+len(s.Keys)+len(s.Commands)+len(s.Profiles) != 0 {
+		t.Fatal("models, profiles and credentials belong in Settings")
+	}
+	for _, req := range []*http.Request{
+		httptest.NewRequest(http.MethodPost, "/api/download", nil),
+		httptest.NewRequest(http.MethodGet, "/api/downloads", nil),
+	} {
+		rec := httptest.NewRecorder()
+		api().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("setup accepted %s: %d", req.URL, rec.Code)
+		}
+	}
+}
+
+func TestWindowShortcutRecorder(t *testing.T) {
+	original := captureShortcut
+	defer func() { captureShortcut, setupMode = original, false }()
+	want := hotkey.Combo{Mods: []string{"ctrl", "option"}, Key: 40, Label: "⌃⌥K"}
+	for _, setup := range []bool{true, false} {
+		setupMode = setup
+		// Setup must capture in the helper even with no parent connection.
+		// Settings asks the parent to pause/resume, then saves separately.
+		if setup {
+			zee = nil
+		} else {
+			fakeZee(t, config.Settings{}, nil, nil)
+		}
+		mux := api()
+		record := func() *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/shortcut", nil))
+			return rec
+		}
+		captureShortcut = func(<-chan struct{}) (hotkey.Combo, error) {
+			return hotkey.Combo{}, hotkey.ErrCaptureCanceled
+		}
+		if rec := record(); rec.Code != http.StatusNoContent || rec.Body.Len() > 0 {
+			t.Fatalf("cancel: %d %s", rec.Code, rec.Body)
+		}
+		captureShortcut = func(<-chan struct{}) (hotkey.Combo, error) { return want, nil }
+		rec := record()
+		var got hotkey.Combo
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || !got.Equal(want) || got.Label != want.Label {
+			t.Fatalf("record: %d %s", rec.Code, rec.Body)
+		}
+		if !setup {
+			if !zee.get().Hotkey.IsZero() {
+				t.Fatal("recording saved the shortcut before confirmation")
+			}
+			code, body := post(t, `{"hotkey":`+rec.Body.String()+`}`)
+			if code != http.StatusOK || !zee.get().Hotkey.Equal(want) {
+				t.Fatalf("save: %d %s", code, body)
+			}
+		}
+	}
+}
+
+func TestCleanupPickerLabel(t *testing.T) {
+	if !posttranscribe.LocalAvailable() {
+		t.Skip("local cleanup unavailable")
+	}
+	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
+	fakeZee(t, config.Settings{}, nil, nil)
+	m, _ := localmodel.ByID(localmodel.IDGemma4E2B)
+	for _, c := range current().PostChoices {
+		if c.Model == m.ID {
+			if c.Label != m.Label+" · "+m.HumanSize() || strings.Contains(c.Note, m.HumanSize()) {
+				t.Fatalf("unexpected picker entry %+v", c)
+			}
+			return
+		}
+	}
+	t.Fatal("missing local model in Settings")
+}
+
+func TestSetupWindow(t *testing.T) {
+	setupMode = true
+	defer func() { setupMode = false }()
+	handler := api()
+	for _, path := range []string{"/setup.html?test", "/setup.js", "/picker.js", "/settings.css", "/icon.png"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
+			t.Fatalf("setup asset %s: %d", path, rec.Code)
+		}
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/key?provider=groq", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatal("setup should not expose saved keys")
+	}
+	reqR, reqW := io.Pipe()
+	repR, repW := io.Pipe()
+	defer reqR.Close()
+	defer repW.Close()
+	zee = connect(repR, reqW, nil, func() {})
+	go func() {
+		enc := json.NewEncoder(repW)
+		enc.Encode(settings.Reply{Settings: config.Settings{Language: "tr"}})
+		var req settings.Request
+		if json.NewDecoder(reqR).Decode(&req) != nil || req.Setup == nil || req.Setup.Op != "status" {
+			repW.Close()
+			return
+		}
+		enc.Encode(settings.Reply{ID: req.ID, Setup: &setup.Progress{Mic: "granted"}})
+	}()
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(`{"Op":"status"}`)))
+	var result setup.Progress
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil || result.Mic != "granted" || cfg().Language != "tr" {
+		t.Fatalf("setup status: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestUpdateWindowAPI(t *testing.T) {
+	oldMode, oldZee := updateMode, zee
+	defer func() { updateMode, zee = oldMode, oldZee }()
+	updateMode = true
+	h := api()
+	for _, path := range []string{"/update.html", "/icon.png", "/settings.css"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != 200 || rec.Body.Len() == 0 {
+			t.Fatalf("missing %s", path)
+		}
+	}
+	for _, path := range []string{"/api/state", "/api/key?provider=groq"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("update window exposed %s", path)
+		}
+	}
+	reqR, reqW := io.Pipe()
+	repR, repW := io.Pipe()
+	defer reqR.Close()
+	defer repW.Close()
+	zee = connect(repR, reqW, nil, func() {})
+	go func() {
+		var req settings.Request
+		if json.NewDecoder(reqR).Decode(&req) != nil || req.Update != "status" {
+			repW.Close()
+			return
+		}
+		json.NewEncoder(repW).Encode(settings.Reply{ID: req.ID, Update: &settings.UpdateState{Phase: "ready", Version: "v1.2.3"}})
+	}()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/update/status", nil))
+	var got settings.UpdateState
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Phase != "ready" || got.Version != "v1.2.3" {
+		t.Fatalf("update status %d %s", rec.Code, rec.Body)
 	}
 }

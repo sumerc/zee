@@ -2,6 +2,15 @@ package clipboard
 
 import "testing"
 
+func TestIsolatedPasteboard(t *testing.T) {
+	if !TestCopy("zee ğşıİçöü — naïve 日本語") {
+		t.Fatal("setup pasteboard did not return the transcript")
+	}
+	if TestCopy("before\x00after") {
+		t.Fatal("accepted a truncated transcript")
+	}
+}
+
 // Round-trips through the real pasteboard, restoring whatever was there. The
 // Turkish characters are the point: the pbcopy backend mangled them unless
 // LC_CTYPE was forced to UTF-8, and NSPasteboard takes an NSString directly, so

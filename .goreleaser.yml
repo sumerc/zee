@@ -54,6 +54,10 @@ checksum:
   name_template: checksums.txt
 
 release:
+  # The release job publishes only after testing and uploading the DMG.
+  draft: true
+  use_existing_draft: true
+  replace_existing_artifacts: true
   # A tag carrying a prerelease suffix (v0.4.0-rc.1) publishes as a GitHub
   # prerelease, so it stays out of /releases/latest — which is what both
   # install.sh and the in-app update check resolve. An rc can therefore be

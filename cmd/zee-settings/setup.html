@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Set up Zee</title>
+<script type="module" src="/wails/runtime.js"></script>
+<link rel="stylesheet" href="/settings.css">
+<style>
+[hidden] { display:none !important }
+header { padding:22px 0 12px; align-items:center; gap:10px; color:var(--muted); font-size:12px; font-weight:500 }
+header i { width:32px; height:1px; background:var(--line) }
+header button { --wails-draggable:no-drag; display:flex; align-items:center; gap:6px; font:inherit; color:inherit; border:0; background:none; border-radius:7px; padding:4px 6px; margin:-4px -6px }
+header button:enabled { color:var(--text); cursor:pointer }
+header button:enabled:hover { background:var(--hover) }
+header button:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+header b { font-weight:600; background:var(--field); border-radius:50%; width:21px; line-height:21px; text-align:center }
+header .on { color:var(--text) }
+header .on b { background:var(--accent); color:white }
+header .done b, .good { color:#248a3d }
+@media (prefers-color-scheme: dark) { header .done b, .good { color:#32d74b } }
+main { overflow-y:auto; padding-bottom:10px }
+section { max-width:568px; height:auto }
+.hero { text-align:center; margin:14px 0 22px }
+.hero img { width:74px; height:74px }
+h1 { font-size:25px; letter-spacing:-.55px; margin:4px 0; line-height:1.25 }
+p { margin:0; color:var(--muted) }
+.hero p { font-size:14px }
+.row { padding:13px 16px }
+.row .label { font-weight:500 }
+.hint { font-weight:400 }
+.row svg { width:23px; height:23px; stroke:var(--accent); fill:none; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round }
+.btn { padding:6px 15px; min-height:29px }
+.btn:enabled:hover { filter:brightness(.93); box-shadow:var(--shadow) }
+.btn:enabled:active { opacity:.75 }
+#device > button { width:280px }
+#shortcut > button { min-width:160px; max-width:215px }
+p.note { margin:12px 3px 0; font-size:12px }
+footer { border-top:1px solid var(--line); padding:15px 30px; display:flex; align-items:center; gap:12px }
+#message { flex:1; font-size:12px; max-height:58px; overflow:auto; overflow-wrap:anywhere; color:#cf3c32; -webkit-user-select:text }
+@media (prefers-color-scheme:dark) { #message { color:#ff6961 } }
+#next { min-width:106px }
+#trial { font-size:11px; font-weight:500; color:var(--muted) }
+#practice { position:relative; margin-top:16px; padding:18px; text-align:center }
+#bars { display:flex; justify-content:center; align-items:center; gap:3px; height:36px; margin-bottom:8px }
+#bars i { width:3px; height:5px; border-radius:3px; background:var(--accent); transition:height .1s }
+#heard { font-size:16px; line-height:1.4; max-height:90px; overflow:auto; overflow-wrap:anywhere; white-space:pre-wrap; -webkit-user-select:text }
+#record { min-width:166px }
+#record.stop ~ #cancel { position:absolute; left:calc(50% + 90px) }
+#record.stop { background:#d7352b }
+#prompt { margin:4px auto 14px; font-size:12px }
+#checks { display:flex; flex-wrap:wrap; justify-content:center; gap:5px 14px; font-size:12px; margin:0 auto 14px }
+#practice button { margin:0 3px }
+#autoPaste { margin-top:14px }
+#complete { min-height:100%; justify-content:center; padding-bottom:22px }
+#complete h1 { margin:16px 0 12px; font-size:28px }
+#complete p { margin:7px 0 }
+#complete .shortcut { color:var(--text); font-size:16px }
+#complete .mark { display:inline-block; position:relative }
+#complete img { display:block; width:96px; height:96px }
+#complete .mark::after { content:"✓"; position:absolute; bottom:2px; right:0; width:28px; line-height:28px; font-size:18px; font-weight:700; color:white; background:#248a3d; border-radius:50%; border:3px solid var(--card) }
+#complete p:last-child { max-width:460px; margin:12px auto 0; text-wrap:balance }
+@media (prefers-reduced-motion:reduce) { * { animation:none !important; transition:none !important } }
+</style>
+</head>
+<body>
+<header aria-label="Setup progress">
+  <button disabled class="on" aria-current="step"><b aria-hidden="true">1</b>Permissions</button><i></i>
+  <button disabled><b aria-hidden="true">2</b>Test</button><i></i>
+  <button disabled><b aria-hidden="true">3</b>Done</button>
+</header>
+<main>
+<section class="on">
+  <div class="hero">
+    <img src="/icon.png" alt="">
+    <h1>Welcome to Zee</h1>
+    <p>Speak a sentence. Zee types it where you’re working.</p>
+  </div>
+  <div class="card">
+    <div class="row">
+      <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>
+      <div class="label">Microphone<span class="hint">Record your voice when you start dictating.</span></div>
+      <button class="btn primary" id="mic" disabled>Allow</button>
+    </div>
+    <div class="row" id="axRow">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="4" r="2"/><path d="M4 8l8 2 8-2M12 10v4m-5 7 5-7 5 7"/></svg>
+      <div class="label"><span id="axTitle">Accessibility</span><span class="hint">Paste transcripts into other apps.</span></div>
+      <button class="btn primary" id="ax" disabled>Allow</button>
+    </div>
+  </div>
+  <div class="card" id="autoPaste">
+    <div class="row">
+      <div class="label">Auto-paste<span class="hint">Turn this off to copy the last transcript from the menu bar.</span></div>
+      <label class="switch"><input type="checkbox" id="paste" aria-label="Auto-paste" checked><span></span></label>
+    </div>
+  </div>
+  <p class="note" id="guide">You can change these choices later in Settings.</p>
+</section>
+<section>
+  <div class="hero"><h1>Test</h1><p>Your voice stays on this Mac. Your clipboard stays untouched.</p></div>
+  <div class="card">
+    <div class="row"><label class="label" for="device-button">Microphone</label><div class="picker" id="device"></div></div>
+    <div class="row"><label class="label" for="shortcut-button">Shortcut</label><div class="picker" id="shortcut"></div>
+      <button class="btn" id="capture">Record shortcut</button>
+    </div>
+  </div>
+  <div class="card" id="practice">
+    <div id="bars" aria-hidden="true"></div>
+    <p id="resultLabel" hidden></p>
+    <div id="heard" aria-live="polite"></div>
+    <p id="prompt"></p>
+    <div id="checks" role="status" class="good" hidden></div>
+    <button class="btn primary" id="record">Start test</button>
+    <button class="btn primary" id="confirm" hidden>Yes, that’s right</button>
+    <button class="btn" id="retry" hidden>Try again</button>
+    <button class="btn" id="cancel" hidden>Cancel</button>
+  </div>
+</section>
+<section id="complete">
+  <div class="hero">
+    <span class="mark"><img src="/icon.png" alt=""></span>
+    <h1>You’re all set!</h1>
+    <p class="shortcut">Hold <strong id="finalShortcut"></strong> anywhere to dictate.</p>
+    <p>Open <strong>Settings</strong> from the menu bar to download more speech and post-processing models or add API keys.</p>
+  </div>
+</section>
+</main>
+<footer>
+  <span id="trial" hidden>Zee Setup Test · Temporary session</span>
+  <div id="message" role="alert"></div>
+  <button class="btn" id="back" hidden>Back</button>
+  <button class="btn primary" id="next" disabled>Continue</button>
+</footer>
+<script src="/picker.js"></script>
+<script src="/setup.js"></script>
+</body>
+</html>
