@@ -133,7 +133,7 @@ func TestSetupChoices(t *testing.T) {
 	}
 	install(localmodel.IDGemma4E2B)
 	a := Action{Hotkey: hotkey.Presets()[1], Device: "Test input"}
-	if err := saveChoices(a, p); err != nil {
+	if err := saveChoices(a, p, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := config.Load(); err != nil {
@@ -145,6 +145,61 @@ func TestSetupChoices(t *testing.T) {
 	}
 	if s.Provider != localmodel.EngineWhisper || s.Model != localmodel.IDWhisperQ5 || s.Device != a.Device || s.Language != "" || s.AutoPaste || !s.Hotkey.Equal(a.Hotkey) {
 		t.Fatalf("setup choices did not survive restart: %+v", s)
+	}
+}
+
+func TestSetupRequiresVerifiedDictation(t *testing.T) {
+	w := Window{Existing: true}
+	for _, op := range []string{"repair", "check", "finish"} {
+		if _, err := w.Handle(Action{Op: op}); err == nil {
+			t.Fatalf("%q skipped dictation", op)
+		}
+	}
+	a := Action{Device: "USB", Hotkey: hotkey.DefaultCombo(), AutoPaste: true}
+	w.tested = &a
+	if !w.passed(a) {
+		t.Fatal("rejected tested choices")
+	}
+	for _, change := range []Action{
+		{Device: "Other", Hotkey: a.Hotkey, AutoPaste: true},
+		{Device: a.Device, Hotkey: hotkey.Combo{Mods: []string{"ctrl"}, Key: 12}, AutoPaste: true},
+		{Device: a.Device, Hotkey: a.Hotkey},
+	} {
+		if w.passed(change) {
+			t.Fatalf("accepted untested choices: %+v", change)
+		}
+	}
+}
+
+func TestRepairPreservesSettings(t *testing.T) {
+	config.SetDir(t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	s := config.Get()
+	s.Provider, s.Model, s.Language = "groq", "whisper-large-v3", "tr"
+	s.PostTranscribe.Active = "auto"
+	s.Device, s.AutoStart = "Unplugged microphone", true
+	if err := config.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	// The test runs with local Whisper and falls back to the default input.
+	whisper := transcriber.ProviderInfo{Name: localmodel.EngineWhisper, DefaultModel: localmodel.IDWhisperQ5}
+	a := Action{KeepDevice: true, Hotkey: hotkey.Presets()[1], AutoPaste: false}
+	for _, device := range []string{s.Device, "New microphone"} {
+		if err := saveChoices(a, whisper, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := config.Load(); err != nil {
+			t.Fatal(err)
+		}
+		got := config.Get()
+		if got.Provider != s.Provider || got.Model != s.Model || got.Language != "tr" ||
+			got.PostTranscribe.Active != "auto" || !got.AutoStart || got.Device != device ||
+			!got.Hotkey.Equal(a.Hotkey) || got.AutoPaste {
+			t.Fatalf("repair lost settings: %+v", got)
+		}
+		a.KeepDevice, a.Device = false, "New microphone"
 	}
 }
 

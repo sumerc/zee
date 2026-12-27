@@ -832,7 +832,7 @@ func main() {
 		policy = application.ActivationPolicyRegular
 		title, page, height = "Set up Zee", "/setup.html", 620
 		if repairMode {
-			title, page, height = "Zee Permissions", "/setup.html?repair", 515
+			page = "/setup.html?repair"
 		}
 		if disposable {
 			title, page = "Zee Setup Test", "/setup.html?test"

@@ -789,7 +789,7 @@ func TestFirstRunCloseWithoutSaving(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	ready, err := serveSetup(strings.NewReader("diagnostic\n"+`{"id":7,"setup":{"Op":"finish","Provider":"whisper","Model":"missing"}}`+"\n"), &out, config.Get())
+	ready, err := serveSetup(strings.NewReader("diagnostic\n"+`{"id":7,"setup":{"Op":"finish","Provider":"whisper","Model":"missing"}}`+"\n"), &out, config.Get(), false)
 	if err != nil || ready {
 		t.Fatalf("closed setup: ready=%v err=%v", ready, err)
 	}
@@ -809,7 +809,7 @@ func TestOnlyDisposableSetupCanDismissPreview(t *testing.T) {
 	for _, build := range []string{"", "yes"} {
 		setupTest = build
 		var out bytes.Buffer
-		ready, err := serveSetup(strings.NewReader(`{"id":8,"setup":{"Op":"dismiss"}}`+"\n"), &out, config.Settings{})
+		ready, err := serveSetup(strings.NewReader(`{"id":8,"setup":{"Op":"dismiss"}}`+"\n"), &out, config.Settings{}, false)
 		if err != nil || ready {
 			t.Fatalf("preview started the tray or failed: %v", err)
 		}
@@ -831,6 +831,19 @@ func TestFirstRunExistingInstall(t *testing.T) {
 	}
 	if ok, err := firstRun(false); err != nil || !ok || config.Get().Language != "tr" {
 		t.Fatalf("should bypass setup: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestResumeSetupAfterGrant(t *testing.T) {
+	pending := t.TempDir() + "/setup-test-pending"
+	for _, step := range []struct{ needsAccess, resume bool }{
+		{false, false}, // ordinary launch
+		{true, true},   // missing permission
+		{false, true},  // macOS restarted the app after granting access
+	} {
+		if got, err := resumeSetup(pending, step.needsAccess); err != nil || got != step.resume {
+			t.Fatalf("needsAccess=%v: resume=%v, err=%v", step.needsAccess, got, err)
+		}
 	}
 }
 

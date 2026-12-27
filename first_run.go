@@ -86,12 +86,21 @@ func firstRun(test bool) (bool, error) {
 		return false, err
 	}
 	s := config.Get()
+	pending := filepath.Join(config.Dir(), "setup-test-pending")
 	repair := false
 	if !test {
 		if _, err := os.Stat(config.SettingsPath()); err == nil {
 			for _, p := range transcriber.Providers() {
 				if p.Available() || (p.Name == s.Provider && p.Status(s.Model).Ready) {
-					if !config.IsAppBundle() || !needsPermissions(s.AutoPaste, permissions.MicrophoneStatus(), permissions.HasAccessibility) {
+					if !config.IsAppBundle() {
+						return true, nil
+					}
+					needs := needsPermissions(s.AutoPaste, permissions.MicrophoneStatus(), permissions.HasAccessibility)
+					resume, err := resumeSetup(pending, needs)
+					if err != nil {
+						return false, err
+					}
+					if !resume {
 						return true, nil
 					}
 					repair = true
@@ -131,7 +140,7 @@ func firstRun(test bool) (bool, error) {
 		return false, err
 	}
 	log.Info(fmt.Sprintf("setup opened repair=%t", repair))
-	ok, err := serveSetup(out, in, s)
+	ok, err := serveSetup(out, in, s, repair)
 	log.Info(fmt.Sprintf("setup closed completed=%t", ok))
 	// EOF tells the helper to quit after a successful Finish.
 	in.Close()
@@ -139,15 +148,31 @@ func firstRun(test bool) (bool, error) {
 	if waitErr := cmd.Wait(); waitErr != nil {
 		return false, fmt.Errorf("setup window: %w\n%s", waitErr, strings.TrimSpace(string(tail.buf)))
 	}
+	if ok && repair && err == nil {
+		err = os.Remove(pending)
+	}
 	return ok, err
+}
+
+// macOS can relaunch Zee immediately after a grant. Until Done, a
+// successful permission check alone must not bypass the dictation test.
+func resumeSetup(pending string, needsAccess bool) (bool, error) {
+	if needsAccess {
+		return true, os.WriteFile(pending, nil, 0600)
+	}
+	_, err := os.Stat(pending)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return true, err
 }
 
 func needsPermissions(paste bool, mic permissions.MicStatus, trusted func() bool) bool {
 	return mic != permissions.MicGranted || (paste && !trusted())
 }
 
-func serveSetup(r io.Reader, w io.Writer, initial config.Settings) (bool, error) {
-	var session setup.Window
+func serveSetup(r io.Reader, w io.Writer, initial config.Settings, existing bool) (bool, error) {
+	session := setup.Window{Existing: existing}
 	defer session.Close()
 	enc := json.NewEncoder(w)
 	if err := enc.Encode(settings.Reply{Settings: initial}); err != nil {

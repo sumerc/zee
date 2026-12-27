@@ -10,7 +10,7 @@ const appName = test ? "Zee Setup Test" : "Zee";
 $("trial").hidden = !test;
 
 let state, page = 0, furthest = 0, progress = {}, busy = false, revision = 0, showGuide = false;
-let previewOnly = false;
+let previewOnly = false, deviceChanged = false;
 const selection = {};
 let combos = [];
 
@@ -39,6 +39,7 @@ function setupPicker(id, items, value) {
   if (!items.length) return;
   selection[id] = items.some(i => i[0] === value) ? value : items[0][0];
   picker($(id), items, selection[id], next => {
+    if (id === "device") deviceChanged = true;
     setupPicker(id, items, next);
     message();
     if (page === 1) perform("arm");
@@ -48,7 +49,7 @@ function setupPicker(id, items, value) {
 }
 const combo = () => combos[selection.shortcut];
 function choices() {
-  return {Device:selection.device,
+  return {Device:selection.device, KeepDevice:repair && !deviceChanged,
     Hotkey:combo(), AutoPaste:$("paste").checked};
 }
 
@@ -59,9 +60,7 @@ function permissions() {
   $("mic").title = mic ? "Open Microphone in System Settings" : "";
   $("mic").className = mic ? "btn good" : "btn primary";
   $("paste").disabled = busy;
-  if (repair && !mic) $("mic").closest(".row").hidden = false;
-  if (repair && !ax && state.auto_paste) $("autoPaste").hidden = false;
-  $("axRow").hidden = !$("paste").checked || (repair && ax && $("autoPaste").hidden);
+  $("axRow").hidden = !$("paste").checked;
   $("ax").textContent = ax ? "✓ Allowed" : "Allow";
   $("ax").className = ax ? "btn good" : "btn primary";
   $("ax").disabled = busy && !ax;
@@ -70,9 +69,7 @@ function permissions() {
   $("ax").title = "Open System Settings → Privacy & Security → " + pane;
   const needAX = $("paste").checked && !ax;
   $("guide").textContent = showGuide && needAX
-    ? repair
-      ? `Enable ${appName} in ${pane}. If it’s already on, remove it with − and add it again from Applications.`
-      : `In ${pane}, enable ${appName}. If it’s missing, click + and select it in Applications, or drag the floating icon.`
+    ? `If ${appName} is already listed in ${pane} but access still fails, select it and click −. Drag the icon back in or use + to add it from Applications, then enable it.`
     : progress.Mic === "denied"
     ? "Enable " + appName + " in System Settings → Privacy & Security → Microphone."
     : needAX ? "Allow access to paste automatically, or turn off Auto-paste to continue."
@@ -129,7 +126,8 @@ function practice() {
     bar.style.height = 4 + 31 * level + "px";
     bar.style.opacity = recording ? 1 : .25 + level;
   });
-  return !active && !result;
+  $("confirm").disabled = busy || !progress.Verified;
+  return test && !active && !result;
 }
 
 function complete() {
@@ -145,9 +143,9 @@ function render() {
   crumbs.forEach((button, i) => {
     button.disabled = $("back").disabled || i === page || i > furthest || (i > page && !ready);
   });
-  $("next").hidden = page === 1 && !!progress.Text;
+  $("next").hidden = page === 1 && (!test || !!progress.Text);
   $("next").disabled = busy || !ready;
-  $("next").textContent = repair ? "Start Zee" : page === 2 ? "Done" : "Continue";
+  $("next").textContent = page === 2 ? "Done" : "Continue";
 }
 function go(index) {
   page = index;
@@ -219,13 +217,15 @@ $("capture").onclick = () => run(async () => {
 $("cancel").onclick = () => perform("cancel");
 function navigate(target) {
   return run(async () => {
+    const verified = page === 1 && progress.Verified;
+    if (target === 2 && !test && !verified) target = 1;
     progress = await action("cancel");
     if (target > 0) {
       state = await request("state");
       refreshDevices();
       const allowed = permissions();
       if (!test && !allowed) target = 0;
-      previewOnly = test && !allowed;
+      previewOnly = test && (!allowed || !verified);
       if (target === 2 && !previewOnly) await action("check", choices());
     }
     go(target);
@@ -234,7 +234,7 @@ function navigate(target) {
 }
 crumbs.forEach((button, i) => { button.onclick = () => navigate(i); });
 $("back").onclick = () => navigate(page-1);
-$("next").onclick = () => repair ? run(() => action("repair", {AutoPaste:$("paste").checked})) : page === 2
+$("next").onclick = () => page === 2
   ? run(() => previewOnly ? action("dismiss") : action("finish", choices()))
   : navigate(page+1);
 
@@ -273,14 +273,8 @@ async function init() {
   state = initial;
   $("paste").checked = state.auto_paste;
   if (repair) {
-    document.querySelector("header").hidden = true;
-    document.querySelector(".hero h1").textContent = "Restore access";
-    document.querySelector(".hero p").textContent = "Allow access to keep dictating with your saved settings.";
-    $("mic").closest(".row").hidden = progress.Mic === "granted";
-    if (!state.auto_paste || progress.Accessibility) $("autoPaste").hidden = true;
-    render();
-    refresh();
-    return;
+    document.querySelector(".hero h1").textContent = "Welcome back to Zee";
+    document.querySelector(".hero p").textContent = "We found your saved settings. Check permissions, then test dictation.";
   }
   combos = state.hotkeys;
   setCombo(state.hotkey);

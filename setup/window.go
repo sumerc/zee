@@ -19,10 +19,11 @@ import (
 // Action is one request from the first-run window. Choices stay in the window
 // until Done. Setup only uses local models.
 type Action struct {
-	Op        string
-	Device    string
-	Hotkey    hotkey.Combo
-	AutoPaste bool
+	Op         string
+	Device     string
+	KeepDevice bool // the saved microphone may be unplugged during repair
+	Hotkey     hotkey.Combo
+	AutoPaste  bool
 }
 
 type Progress struct {
@@ -37,6 +38,8 @@ type Progress struct {
 // main run loop. Handle is serial. Capture runs separately so Stop and Cancel
 // are always available, even while waiting for the first key press.
 type Window struct {
+	Existing bool
+	tested   *Action
 	mu       sync.Mutex
 	progress Progress
 	cancel   chan struct{}
@@ -156,22 +159,12 @@ func (w *Window) start(a Action) error {
 		}
 	case "accessibility":
 		permissions.OpenAccessibilitySettings()
-	case "repair":
-		if permissions.MicrophoneStatus() != permissions.MicGranted {
-			return errors.New("Allow microphone access in System Settings.")
-		}
-		if a.AutoPaste && !permissions.HasAccessibility() {
-			return fmt.Errorf("Allow %s or switch off Auto-paste.", permissions.AccessibilityPane())
-		}
-		s := config.Get()
-		if s.AutoPaste != a.AutoPaste {
-			s.AutoPaste = a.AutoPaste
-			if err := config.Save(s); err != nil {
-				return err
-			}
-		}
-		w.progress.Phase = "finished"
 	case "record", "arm", "check", "finish":
+		if a.Op == "arm" || a.Op == "record" {
+			w.tested = nil
+		} else if !w.passed(a) {
+			return errors.New("Record a test and confirm the transcript first.")
+		}
 		p, err := setupWhisper()
 		if err != nil {
 			return err
@@ -201,7 +194,7 @@ func (w *Window) start(a Action) error {
 		if a.Op == "check" {
 			return nil
 		}
-		if err := saveChoices(a, p); err != nil {
+		if err := saveChoices(a, p, w.Existing); err != nil {
 			return err
 		}
 		w.progress.Phase = "finished"
@@ -211,8 +204,14 @@ func (w *Window) start(a Action) error {
 	return nil
 }
 
-// The GUI always tests and saves Whisper with automatic language detection.
-// The window cannot switch providers or configure post-processing.
+// Keep only the choices that passed. Navigation clears the displayed
+// transcript, and a new recording invalidates the previous result.
+func (w *Window) passed(a Action) bool {
+	t := w.tested
+	return t != nil && t.Device == a.Device && t.Hotkey.OrDefault().Equal(a.Hotkey.OrDefault()) && t.AutoPaste == a.AutoPaste
+}
+
+// Test locally even when the saved provider is a cloud service.
 func setupWhisper() (transcriber.ProviderInfo, error) {
 	p, ok := providerByName(localmodel.EngineWhisper)
 	if !ok || !p.Status(p.DefaultModel).Ready {
@@ -221,10 +220,18 @@ func setupWhisper() (transcriber.ProviderInfo, error) {
 	return p, nil
 }
 
-func saveChoices(a Action, p transcriber.ProviderInfo) error {
+func saveChoices(a Action, p transcriber.ProviderInfo, existing bool) error {
 	s := config.Get()
-	s.Provider, s.Model, s.Language = p.Name, p.DefaultModel, ""
-	s.Device, s.Hotkey, s.AutoPaste = a.Device, a.Hotkey.OrDefault(), a.AutoPaste
+	if !existing {
+		s.Provider, s.Model, s.Language = p.Name, p.DefaultModel, ""
+	}
+	if !existing || !a.KeepDevice {
+		s.Device = a.Device
+	}
+	if !existing || !s.Hotkey.OrDefault().Equal(a.Hotkey.OrDefault()) {
+		s.Hotkey = a.Hotkey.OrDefault()
+	}
+	s.AutoPaste = a.AutoPaste
 	return config.Save(s)
 }
 
@@ -243,6 +250,9 @@ func (w *Window) begin(a Action, hk hotkey.Hotkey) {
 		case <-cancel:
 			result = Progress{}
 		default:
+			if err == nil && result.Verified {
+				w.tested = &a
+			}
 		}
 		w.progress, w.cancel, w.stop = result, nil, nil
 	})
