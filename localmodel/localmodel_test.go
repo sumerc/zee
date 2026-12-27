@@ -323,3 +323,62 @@ func TestDownloadResume(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncBundledRevisions(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	write := func(path, contents string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := Model{Filename: "speech.bin", SizeBytes: 3}
+	setVersion := func(data string) {
+		sum := sha256.Sum256([]byte(data))
+		m.SHA256 = hex.EncodeToString(sum[:])
+	}
+	sync := func() {
+		t.Helper()
+		if err := syncModel(m, src, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	from, to := filepath.Join(src, m.Filename), filepath.Join(dst, m.Filename)
+	optional := filepath.Join(dst, "optional.bin")
+	write(optional, "mine")
+	write(from, "old")
+	setVersion("old")
+	sync()
+	old, err := os.Stat(to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sync()
+	if err := os.Remove(filepath.Join(dst, "."+m.Filename+".sha256")); err != nil {
+		t.Fatal(err)
+	}
+	sync() // adopt an existing install
+	if same, err := os.Stat(to); err != nil || !os.SameFile(old, same) {
+		t.Fatal("unchanged weights replaced")
+	}
+	setVersion("new")
+	if err := syncModel(m, src, dst); err == nil {
+		t.Fatal("bad bundle accepted")
+	}
+	if data, _ := os.ReadFile(to); string(data) != "old" {
+		t.Fatal("lost working model on failure")
+	}
+	write(from, "new")
+	sync()
+	if data, _ := os.ReadFile(to); string(data) != "new" {
+		t.Fatal("same-size revision missed")
+	}
+	write(to, "x")
+	sync()
+	if data, _ := os.ReadFile(to); string(data) != "new" {
+		t.Fatal("truncated file not repaired")
+	}
+	if data, _ := os.ReadFile(optional); string(data) != "mine" {
+		t.Fatal("optional model changed")
+	}
+}

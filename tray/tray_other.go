@@ -7,3 +7,5 @@ func updateRecordItem(bool)      {}
 func updateTooltip(string)       {}
 func updateCopyLastTitle(string) {}
 func updateStatusItem(string)    {}
+
+func SetUpdateTitle(string) {}

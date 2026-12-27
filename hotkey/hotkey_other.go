@@ -57,13 +57,18 @@ func (h *xHotkey) Register() error {
 // forward pumps the underlying hotkey's events into our stable channels until
 // stop is closed (on Rebind/Unregister), so the app's listener never restarts.
 func (h *xHotkey) forward(hk *hotkey.Hotkey, stop chan struct{}) {
+	// Unregister replaces the library channels. Snapshot them before forwarding.
+	down, up := hk.Keydown(), hk.Keyup()
 	// The sends select on stop too: a forwarder parked on a full channel would
 	// otherwise outlive close(stop) and deliver its stale event into the shared
 	// channel after a Rebind — one phantom keydown from the *old* combo.
 	go func() {
 		for {
 			select {
-			case <-hk.Keydown():
+			case _, ok := <-down:
+				if !ok {
+					return
+				}
 				select {
 				case h.keydown <- struct{}{}:
 				case <-stop:
@@ -77,7 +82,10 @@ func (h *xHotkey) forward(hk *hotkey.Hotkey, stop chan struct{}) {
 	go func() {
 		for {
 			select {
-			case <-hk.Keyup():
+			case _, ok := <-up:
+				if !ok {
+					return
+				}
 				select {
 				case h.keyup <- struct{}{}:
 				case <-stop:

@@ -20,15 +20,19 @@ import (
 	"zee/hotkey"
 	"zee/overlay"
 	"zee/posttranscribe"
+	"zee/setup"
 	"zee/transcriber"
 )
 
 // Request is one line the window writes to zee. ID is not 0, and comes back
 // in its Reply. It holds a Change, or with Test set, a test to run instead.
 type Request struct {
-	ID     int    `json:"id"`
-	Change Change `json:"change"`
-	Test   *Test  `json:"test,omitempty"`
+	ShortcutCapture *bool         `json:"shortcut_capture,omitempty"`
+	Update          string        `json:"update,omitempty"`
+	Setup           *setup.Action `json:"setup,omitempty"`
+	ID              int           `json:"id"`
+	Change          Change        `json:"change"`
+	Test            *Test         `json:"test,omitempty"`
 }
 
 // Reply is one line zee writes to the window: the settings as they are
@@ -38,6 +42,8 @@ type Request struct {
 // holds only Test: it can come after later changes' replies, so its Settings
 // would be old.
 type Reply struct {
+	Update   *UpdateState    `json:"update,omitempty"`
+	Setup    *setup.Progress `json:"setup,omitempty"`
 	ID       int             `json:"id"`
 	Settings config.Settings `json:"settings"`
 	Err      string          `json:"err,omitempty"`
@@ -465,4 +471,12 @@ func JoinLine(argv []string) string {
 		b.WriteString(a)
 	}
 	return b.String()
+}
+
+// UpdateState describes the menu bar update. Only Zee chooses the release
+// and the paths. The window can only request the next step.
+type UpdateState struct {
+	Current, Version, Phase, Error string
+	Received, Total                int64
+	Preview                        bool
 }

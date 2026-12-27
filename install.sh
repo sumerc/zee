@@ -222,9 +222,6 @@ prefetch_models() {
   done < <(awk '!/^#/ && $3=="true" {print $1, $2}' <<<"$manifest")
 }
 
-log "Fetching offline models (one-time download, reused across updates)..."
-prefetch_models
-
 if [[ -n "$DMG_PATH" ]]; then
   DMG_FILE="$DMG_PATH"
 else
@@ -252,6 +249,13 @@ MOUNT="$(hdiutil attach -nobrowse -readonly -mountrandom /tmp "$DMG_FILE" \
   | tail -1)"
 [[ -n "$MOUNT" && -d "$MOUNT/Zee.app" ]] || err "Zee.app not found in DMG"
 
+# Older DMGs installed the default models separately. Current builds
+# include them inside the signed app and need no manifest or model fetch.
+if [[ ! -d "$MOUNT/Zee.app/Contents/Resources/models" ]]; then
+  log "Fetching offline models for this older release..."
+  prefetch_models
+fi
+
 # Stage-then-swap: copy the new bundle and clear its quarantine in a hidden
 # staging dir on the same volume, so the slow/fallible work never touches the
 # installed app. The swap itself is two fast renames (atomic on the volume);
@@ -273,7 +277,14 @@ run_or_sudo rm -rf "$BACKUP"
 
 logb "Zee ${VERSION:-(local build)} installed to ${APP_DIR}/Zee.app"
 
-# Hand off to the in-app setup wizard, which grants permissions (attributed to
+# A bundled release owns the first-run and permission recovery windows.
+# Open it through Launch Services so grants belong to Zee, even from a tty.
+if [[ -d "${APP_DIR}/Zee.app/Contents/Resources/models" ]]; then
+  open "${APP_DIR}/Zee.app" || err "Open Zee from Applications to finish setup."
+  exit 0
+fi
+
+# Legacy DMGs only. Hand off to the terminal wizard (permissions attributed to
 # Zee.app because it runs as the bundle), stores any cloud API key, captures a
 # hotkey, and verifies everything. Run it only with a real terminal — under
 # `curl | bash` stdin is the script, so resolve the controlling tty explicitly

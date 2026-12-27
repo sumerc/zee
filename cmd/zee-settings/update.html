@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Zee Update</title>
+<script type="module" src="/wails/runtime.js"></script>
+<link rel="stylesheet" href="/settings.css">
+<style>
+[hidden] { display:none !important }
+header { height:32px; align-items:center; justify-content:flex-end; padding:0 16px; font-size:11px; color:var(--muted) }
+main { padding:0 20px 4px; display:flex; gap:15px; align-items:center }
+.mark { width:56px; flex:none; position:relative }
+img { display:block; width:100% }
+.mark.ready::after { content:"✓"; position:absolute; bottom:0; right:0; text-align:center; width:18px; line-height:18px; font-size:12px; font-weight:700; color:white; background:#248a3d; border-radius:50%; border:2px solid var(--card) }
+.summary { flex:1; min-width:0 }
+h1 { margin:0; font-size:17px; letter-spacing:-.3px; line-height:1.25; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+p { color:var(--text); opacity:.7; margin:4px 0 0; font-variant-numeric:tabular-nums; line-height:1.3; overflow-wrap:anywhere; max-height:44px; overflow:auto; -webkit-user-select:text }
+p:empty { display:none }
+#transfer { margin-top:9px }
+.track { height:5px; border-radius:4px; background:var(--line); overflow:hidden }
+#fill { height:100%; border-radius:4px; background:var(--accent); transition:width .2s linear }
+#fill.busy { width:34%; animation:slide 1.4s ease-in-out infinite alternate }
+@keyframes slide { from {transform:translateX(0)} to {transform:translateX(195%)} }
+.transfer-detail { display:flex; justify-content:space-between; font-size:11.5px; font-variant-numeric:tabular-nums; margin-top:5px; color:var(--muted) }
+footer { height:50px; padding:6px 18px 16px; display:flex; justify-content:flex-end; gap:9px; align-items:center }
+.btn { padding:5px 14px; min-height:28px; min-width:72px }
+.btn:hover { filter:brightness(.93); box-shadow:var(--shadow) }
+.btn:active { opacity:.75 }
+@media (prefers-reduced-motion:reduce) { * {animation:none !important; transition:none !important} }
+</style>
+</head>
+<body>
+<header id="header"></header>
+<main>
+  <div class="mark" id="mark"><img src="/icon.png" alt=""></div>
+  <div class="summary">
+    <div role="status"><h1 id="title">Checking for updates…</h1><p id="body"></p></div>
+    <div id="transfer" hidden>
+      <div class="track" id="track" role="progressbar" aria-label="Update progress"><div id="fill"></div></div>
+      <div class="transfer-detail"><span id="amount"></span><span id="percent"></span></div>
+    </div>
+  </div>
+</main>
+<footer>
+  <button class="btn" id="later" hidden>Later</button>
+  <button class="btn primary" id="action" hidden></button>
+</footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let timer, pending = false, op = "", refreshAgain = false;
+const mb = bytes => Math.round(bytes / 1e6) + " MB";
+function render(s) {
+  const target = s.Version.replace(/^v/, "");
+  const versions = "Zee " + s.Current + " → " + target;
+  const phase = s.Phase;
+  const [title, body, button, next, later] = {
+    checking:["Checking for updates…", "", "Hide", "hide"],
+    current:["Zee is up to date", "Zee " + s.Current, "Done", "hide"],
+    offer:["New version available", versions, "Download", "download", true],
+    downloading:["Downloading Zee " + target, "", "Run in Background", "hide"],
+    verifying:["Verifying update…", "", "Run in Background", "hide"],
+    ready:["Ready to install", versions, "Install and Restart", "install", true],
+    installing:["Restarting Zee…", ""],
+    failed:["Update failed", s.Error, "Try Again", "retry", true],
+    done:["Preview complete", "Your copy of Zee is unchanged.", "Done", "done"]
+  }[phase];
+  $("header").textContent = s.Preview ? "Update preview" : "";
+  $("mark").classList.toggle("ready", ["ready","current","done"].includes(phase));
+  $("title").textContent = title;
+  $("body").textContent = body;
+  $("later").hidden = !later;
+  $("action").hidden = !button;
+  $("action").textContent = button || "";
+  op = next;
+  const active = ["checking","downloading","verifying","installing"].includes(phase);
+  $("transfer").hidden = !active;
+  if (active) {
+    const known = phase === "downloading" && s.Total > 0;
+    const percent = known ? Math.min(100, Math.floor(100*s.Received/s.Total)) : 0;
+    $("fill").classList.toggle("busy", !known);
+    $("fill").style.width = known ? percent + "%" : "";
+    if (known) $("track").setAttribute("aria-valuenow", percent);
+    else $("track").removeAttribute("aria-valuenow");
+    $("percent").textContent = known ? percent + "%" : "";
+    $("amount").textContent = phase === "downloading" ? mb(s.Received) + (known ? " of " + mb(s.Total) : "") : "";
+    timer = setTimeout(() => request("status"), 250);
+  }
+}
+async function request(action) {
+  if (!action) return;
+  if (pending) { if (action === "status") refreshAgain = true; return; }
+  pending = true;
+  clearTimeout(timer);
+  try {
+    const res = await fetch("/api/update/" + action, {method:"POST"});
+    if (!res.ok) throw new Error(await res.text());
+    if (action !== "hide") render(await res.json());
+  } catch (err) {
+    $("title").textContent = "Couldn’t reach Zee";
+    $("body").textContent = err.message;
+  } finally {
+    pending = false;
+    if (refreshAgain) { refreshAgain = false; request("status"); }
+  }
+}
+$("later").onclick = () => request("hide");
+$("action").onclick = () => request(op);
+window.refreshUpdate = () => request("status");
+window.refreshUpdate();
+</script>
+</body>
+</html>

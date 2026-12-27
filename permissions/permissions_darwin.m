@@ -26,6 +26,7 @@ int permMicRequest(void) {
 }
 
 int permAXTrusted(void) { return AXIsProcessTrusted() ? 1 : 0; }
+int permCanPost(void) { return CGPreflightPostEventAccess() ? 1 : 0; }
 
 // permAXPrompt returns the current trust state and, when untrusted, asks macOS to
 // show the "open System Settings" prompt. The grant is asynchronous (the user

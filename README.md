@@ -34,38 +34,84 @@
 
 ## Install
 
+1. On an Apple Silicon Mac, download **`Zee-<version>.dmg`** from the
+   [latest release](https://github.com/sumerc/zee/releases/latest).
+2. Open the DMG and drag **Zee** to **Applications**.
+3. Open **Zee** from **Applications**.
+
+### If macOS cannot verify the developer
+
+Zee uses an ad-hoc signature. Apple has not notarized it, so macOS may
+block the first launch. Proceed only if you trust the source and the DMG’s
+SHA-256 matches its entry in `checksums.txt` on the release page.
+
+Choose [**System Settings → Privacy & Security → Open Anyway**](https://support.apple.com/en-us/102445).
+Alternatively, run this command once in Terminal to remove the quarantine
+attribute from Zee only, then reopen Zee.
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sumerc/zee/main/install.sh | bash
+xattr -dr com.apple.quarantine "/Applications/Zee.app"
 ```
 
-Downloads the local models once, then runs the setup wizard, which asks for
-Microphone and Accessibility. Grant both and you're done.
+### Set up Zee
+
+1. **Permissions** — Allow Microphone. For Auto-paste, click **Allow** and
+   enable Zee in the privacy pane shown in Setup. If Zee is missing, click
+   **+** and select **Zee** in **Applications**. You can also drag the
+   floating icon into the list.
+2. **Test** — Choose a microphone. Use **Option + Space** or click
+   **Record shortcut** to set your own. Hold the shortcut, speak, then
+   release it. Check the transcript and try again if needed.
+3. **Done** — Save your choices and start Zee in the menu bar.
+
+On macOS Tahoe, the pane is [**Accessibility**](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac).
+On macOS 27, look for **Device Control and Data Access**. Starting with
+[macOS 27.3](https://developer.apple.com/news/?id=oqng0zjk), use
+**System & App Protection Override** for app control. You can leave
+Auto-paste off and copy transcripts from the menu bar.
+
+### Local models
+
+The DMG includes both speech models. You can dictate offline immediately
+without an account, an API key or a separate model download.
+
+| Included model | Best for |
+| --- | --- |
+| **Whisper large-v3 turbo** (default) | Automatic language detection across 99 languages |
+| **Parakeet 110M** | Fast English dictation |
+
+Switch models in **Settings → Transcribe**. All other models are optional.
+Download **Parakeet v3** there for multilingual dictation or **Gemma 4 E2B**
+in **Settings → Post-processing** to rewrite transcripts locally.
 
 ## Use
 
-Hold your configured hotkey to record, release to transcribe. The text lands in
-your clipboard and pastes into whatever window you're in.
+Hold your shortcut to record and release it to transcribe. With Auto-paste
+on, Zee pastes the text into the active window. With Auto-paste off, choose
+**Copy Last Recorded Text** from the menu bar.
 
-Microphone, model, language, hotkey, post-processing and API keys are all in
-the settings window: tray → **Settings…**. To add a
-cloud provider (Groq, OpenAI, Deepgram, Mistral, ElevenLabs), run `zee setup` —
-it live-tests the key as you paste it.
+Open **Settings…** in the menu bar to change your microphone, model,
+language, shortcut, post-processing or API keys. For cloud transcription,
+add a key in **Settings → API keys** and select the provider under
+**Transcribe**.
 
 ## Update
 
-Quit zee from the menu bar, then:
+Choose **Check for Updates…** in the menu bar. When **New version available**
+appears, select **Download**. Zee downloads and verifies the full DMG while
+you keep dictating. Select **Run in Background** to hide the window. The
+menu shows progress and lets you reopen the window.
 
-```bash
-/Applications/Zee.app/Contents/MacOS/zee update
-```
-
-The tray's **Check for Updates** tells you when a release is out; this command is
-what installs it.
+When the update is ready, choose **Install and Restart** or **Later**.
+Zee finishes the current dictation before restarting. It copies only new
+or changed bundled models and keeps your settings and optional downloads.
+In-app updates need no Terminal commands. Zee skips the dictation test and
+asks only for permissions that macOS needs you to grant again.
 
 ## Docs
 
 - [**Reference**](docs/reference.md) — flags, environment variables, config and log
-  file layout, CLI install, building from source, testing and benchmarks.
+  file layout, building from source, testing and benchmarks.
 
 ## About
 

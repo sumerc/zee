@@ -16,6 +16,9 @@ import (
 func read() (string, error)   { return cb.ReadAll() }
 func write(text string) error { return cb.WriteAll(text) }
 
+// The macOS setup test requires an isolated pasteboard.
+func TestCopy(string) bool { return false }
+
 // ioctl constants from linux/uinput.h
 const (
 	uiSetEvbit  = 0x40045564 // UI_SET_EVBIT

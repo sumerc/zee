@@ -8,6 +8,7 @@ import (
 )
 
 var (
+	mUpdate *systray.MenuItem
 	mStatus *systray.MenuItem
 	mRecord *systray.MenuItem
 	mCopy   *systray.MenuItem
@@ -34,6 +35,17 @@ func updateTooltip(msg string) {
 	systray.SetTooltip(msg)
 }
 
+func SetUpdateTitle(title string) {
+	trayMu.Lock()
+	defer trayMu.Unlock()
+	updateTitle = title
+	if mUpdate != nil {
+		mUpdate.SetTitle(title)
+	}
+}
+
+var updateTitle = "Check for Updates…"
+
 func onReady() {
 	systray.SetTemplateIcon(icon, icon)
 	systray.SetTooltip("zee – push to talk")
@@ -43,6 +55,27 @@ func onReady() {
 
 	systray.AddSeparator()
 
+	if recordFn != nil {
+		addDictationItems()
+	} else {
+		mStatus.SetTitle("Zee · Update Preview")
+	}
+	trayMu.Lock()
+	mUpdate = systray.AddMenuItem(updateTitle, "Software update")
+	mUpdate.Click(checkUpdateCb)
+	trayMu.Unlock()
+
+	systray.AddSeparator()
+	mQuit := systray.AddMenuItem("Quit", "Quit zee")
+	mQuit.Click(func() { Quit() })
+	systray.CreateMenu()
+
+	if recordFn != nil {
+		applyLanguage()
+	}
+}
+
+func addDictationItems() {
 	mRecord = systray.AddMenuItem(recordTitle(false), "Start or stop recording")
 	mRecord.Click(func() {
 		trayMu.Lock()
@@ -85,20 +118,6 @@ func onReady() {
 
 	systray.AddSeparator()
 
-	mCheckUpdate := systray.AddMenuItem("Check for Updates…", "Check for updates")
-	mCheckUpdate.Click(func() {
-		if checkUpdateCb != nil {
-			checkUpdateCb()
-		}
-	})
-
-	systray.AddSeparator()
-
-	mQuit := systray.AddMenuItem("Quit", "Quit zee")
-	mQuit.Click(func() { Quit() })
-	systray.CreateMenu()
-
-	applyLanguage()
 }
 
 func updateCopyLastTitle(title string) {

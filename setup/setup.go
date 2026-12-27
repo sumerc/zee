@@ -15,7 +15,9 @@ package setup
 import (
 	"context"
 	_ "embed"
+	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"os/signal"
 	"slices"
@@ -28,7 +30,6 @@ import (
 	"zee/hotkey"
 	"zee/localmodel"
 	"zee/permissions"
-	"zee/posttranscribe"
 	"zee/transcriber"
 
 	"golang.org/x/term"
@@ -46,7 +47,7 @@ const banner = `
 `
 
 // printBanner is skipped when -no-banner is among the args — install.sh prints
-// the same banner itself before the model downloads, and the flag survives the
+// the same banner itself before the app download, and the flag survives the
 // maybeReexec hop (extras are forwarded).
 func printBanner() {
 	if slices.Contains(os.Args[1:], "-no-banner") {
@@ -83,10 +84,10 @@ func colorEnabled() bool {
 	return os.Getenv("NO_COLOR") == "" && term.IsTerminal(int(os.Stdout.Fd()))
 }
 
-// step prints a bold "Step n/5 · title" header so the user always knows where
+// step prints a bold "Step n/4 · title" header so the user always knows where
 // they are in the wizard.
 func step(n int, title string) {
-	fmt.Printf("\n%s\n", bold(fmt.Sprintf("Step %d/5 · %s", n, title)))
+	fmt.Printf("\n%s\n", bold(fmt.Sprintf("Step %d/4 · %s", n, title)))
 }
 
 // results collects what each step actually proved, for the final summary.
@@ -158,7 +159,6 @@ func Run() int {
 	stepHotkey(&r)
 	stepAutoPaste(&r)
 	stepProviders(&r)
-	stepPostTranscribe()
 	code := summary(r)
 
 	if launchInstalledApp() {
@@ -326,6 +326,10 @@ func record(d time.Duration) ([]byte, error) {
 // max elapses — the safety cap). Shared by the wizard's timed mic test and
 // doctor's hotkey-driven dictation.
 func captureUntil(stop <-chan struct{}, max time.Duration) ([]byte, error) {
+	return captureDevice(config.Get().Device, stop, max, nil)
+}
+
+func captureDevice(want string, stop <-chan struct{}, max time.Duration, meter func(float64)) ([]byte, error) {
 	ctx, err := audio.NewContext()
 	if err != nil {
 		return nil, err
@@ -333,7 +337,7 @@ func captureUntil(stop <-chan struct{}, max time.Duration) ([]byte, error) {
 	defer ctx.Close()
 
 	var dev *audio.DeviceInfo
-	if want := config.Get().Device; want != "" {
+	if want != "" {
 		if devices, err := ctx.Devices(); err == nil {
 			for i := range devices {
 				if devices[i].Name == want {
@@ -344,6 +348,9 @@ func captureUntil(stop <-chan struct{}, max time.Duration) ([]byte, error) {
 		}
 	}
 
+	if want != "" && dev == nil && meter != nil {
+		return nil, fmt.Errorf("%s is disconnected. Select another microphone.", want)
+	}
 	cap, err := ctx.NewCapture(dev, audio.CaptureConfig{
 		SampleRate: encoder.SampleRate,
 		Channels:   encoder.Channels,
@@ -359,6 +366,14 @@ func captureUntil(stop <-chan struct{}, max time.Duration) ([]byte, error) {
 		mu.Lock()
 		buf = append(buf, data...)
 		mu.Unlock()
+		if meter != nil {
+			var peak float64
+			for len(data) >= 2 {
+				peak = math.Max(peak, math.Abs(float64(int16(binary.LittleEndian.Uint16(data)))))
+				data = data[2:]
+			}
+			meter(math.Sqrt(peak / 32768))
+		}
 	})
 	if err := cap.Start(); err != nil {
 		return nil, err
@@ -417,6 +432,11 @@ func notifyIfSlow(d time.Duration, msg string) (settled func()) {
 // transcribePCM pushes pcm through the provider's normal session path and
 // returns the transcript — the same round-trip a real dictation makes.
 func transcribePCM(tr transcriber.Transcriber, pcm []byte, lang string) (string, error) {
+	res, err := runSample(tr, pcm, lang)
+	return res.Text, err
+}
+
+func runSample(tr transcriber.Transcriber, pcm []byte, lang string) (transcriber.SessionResult, error) {
 	// Set it on the provider too: local providers treat an empty
 	// SessionConfig.Language as "use my default", and whisper's default is
 	// "en", so "" (Auto-detect) would silently become English here.
@@ -426,19 +446,14 @@ func transcribePCM(tr transcriber.Transcriber, pcm []byte, lang string) (string,
 		Language: lang,
 	})
 	if err != nil {
-		return "", err
+		return transcriber.SessionResult{}, err
 	}
 	sess.Feed(pcm)
-	res, err := sess.Close()
-	if err != nil {
-		return "", err
-	}
-	return res.Text, nil
+	return sess.Close()
 }
 
-// ensureModel makes sure the given local model is on disk, offering the
-// download when it isn't (install.sh prefetches it, but a flaky network may
-// have skipped it). Reports whether the model is ready.
+// Older bundles and standalone CLI builds may lack the default models.
+// Optional downloads belong in Settings.
 func ensureModel(p transcriber.ProviderInfo, modelID string) bool {
 	st := p.Status(modelID)
 	if st.Ready {
@@ -446,6 +461,10 @@ func ensureModel(p transcriber.ProviderInfo, modelID string) bool {
 	}
 	if !st.Downloadable {
 		fmt.Printf("  Model %q is unavailable.\n", modelID)
+		return false
+	}
+	if m, ok := localmodel.ByID(modelID); !ok || !m.PreFetch {
+		fmt.Println("  Download this model in Settings → Transcribe.")
 		return false
 	}
 	if !askYesNo(fmt.Sprintf("  Local model missing. Download it (%s)?", st.Detail), true) {
@@ -596,12 +615,12 @@ func ensureAccessibility(reason string) bool {
 		return true
 	}
 	fmt.Printf("  Accessibility permission is needed for %s.\n", reason)
-	fmt.Println("  Opening System Settings → Privacy & Security → Accessibility:")
-	fmt.Println("    • if Zee is NOT listed, enable it.")
+	fmt.Println("  Opening System Settings → Privacy & Security → " + permissions.AccessibilityPane())
+	fmt.Println("    • If Zee is missing, click + and choose Zee from Applications. Then enable it.")
 	// After an update the old entry keeps the previous build's signature, so it
 	// shows checked yet AXIsProcessTrusted stays false — toggling won't help,
 	// only removing and re-adding rebinds the grant to the new binary.
-	fmt.Println("    • if Zee IS already listed, remove it with the “−” button and add it back (an update changed its signature).")
+	fmt.Println("    • If Zee is enabled but access is still missing after an update, remove it with − and add it again.")
 	fmt.Println("  Then return here.")
 	permissions.RequestAccessibility()
 	permissions.OpenAccessibilitySettings()
@@ -618,76 +637,6 @@ func ensureAccessibility(reason string) bool {
 }
 
 // --- Providers (configure any number, live-test each, pick the active one) ---
-
-// --- Post-transcribe (optional, local) ---
-
-// stepPostTranscribe offers the local post-transcribe model. install.sh does
-// not fetch it (it is large), so this and the settings window's
-// Post-processing tab are where a user opts in. Yes downloads it and turns the clean profile on, run
-// on this Mac.
-func stepPostTranscribe() {
-	step(5, "Post-transcribe (optional)")
-	// Already on (any profile, any model, Auto): leave it as the user set it,
-	// only fetching its local model if that is missing (a new model version).
-	if pt := config.Get().PostTranscribe; pt.Active != "" {
-		if size, missing := posttranscribe.Missing(pt); missing &&
-			!(askYesNo(fmt.Sprintf("  Post-transcribe is on, but its model is not downloaded. Download it (%s)?", size), true) && downloadPostModel(pt)) {
-			fmt.Printf("  post-transcribe on: %s, but its model is not downloaded — the raw text is pasted until you download it (tray: Settings → Post-Transcribe → Model)\n", pt.Active)
-			return
-		}
-		fmt.Printf("  %s post-transcribe on: %s (Settings → Post-Transcribe in the tray)\n", tick(), pt.Active)
-		return
-	}
-	if !posttranscribe.LocalAvailable() {
-		fmt.Println("  The local model needs a Mac with Apple Silicon — skipped.")
-		return
-	}
-	// A cloud model name does not run locally: local takes its default model.
-	local := config.Get().PostTranscribe
-	local.Provider, local.Model = posttranscribe.ProviderLocal, ""
-	size, missing := posttranscribe.Missing(local)
-	if !missing && posttranscribe.Provider(config.Get().PostTranscribe) == posttranscribe.ProviderLocal {
-		fmt.Println("  " + tick() + " local model ready (Settings… → Post-processing)")
-		return
-	}
-	fmt.Println("  Clean up each transcript on this Mac before it is pasted: misheard words,")
-	fmt.Println("  grammar and filler. Off by default; turn it off any time in Settings… → Post-processing.")
-	q := "  Turn it on?"
-	if missing {
-		q = fmt.Sprintf("  Download the model (%s) and turn it on?", size)
-	}
-	if !askYesNo(q, false) {
-		fmt.Println("  Skipped — turn it on later in Settings… → Post-processing.")
-		return
-	}
-	if missing && !downloadPostModel(local) {
-		return
-	}
-	config.Update(func(s *config.Settings) {
-		s.PostTranscribe.Provider, s.PostTranscribe.Model = posttranscribe.ProviderLocal, ""
-		s.PostTranscribe.Active = "clean"
-	})
-	fmt.Println("  " + tick() + " post-transcribe on: clean, on this Mac")
-}
-
-// downloadPostModel downloads the local model pt runs on, with its progress;
-// false (and the reason printed) when it fails.
-func downloadPostModel(pt config.PostTranscribe) bool {
-	fmt.Print("  Downloading")
-	last := -1
-	err := posttranscribe.Download(pt, func(f float64) {
-		if pct := int(f * 100); pct/10 != last/10 {
-			last = pct
-			fmt.Printf(" %d%%", pct)
-		}
-	})
-	fmt.Println()
-	if err != nil {
-		fmt.Printf("  Download failed: %v (re-run `zee setup` to retry)\n", err)
-		return false
-	}
-	return true
-}
 
 func stepProviders(r *results) {
 	step(4, "Transcription providers")
@@ -898,7 +847,7 @@ func providerReady() (bool, string) {
 		if want != "" && p.Name != want {
 			continue
 		}
-		if p.Available() {
+		if p.Available() || (want != "" && p.Status(config.Get().Model).Ready) {
 			return true, p.Label
 		}
 		if want != "" {

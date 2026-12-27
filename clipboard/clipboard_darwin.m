@@ -12,17 +12,28 @@
 // local model is resident — while keybd_event held Cmd+V down for a hardcoded
 // 100 ms sleep.
 
-// clipCopy replaces the pasteboard with one UTF-8 text item. Returns 1 on
-// success. No locale involved, unlike the pbcopy child process it replaces.
+static int writeText(NSPasteboard *pb, const char *utf8) {
+	NSString *s = [NSString stringWithUTF8String:utf8];
+	if (!s) return 0;
+	[pb clearContents];
+	return [pb setString:s forType:NSPasteboardTypeString] ? 1 : 0;
+}
+
 int clipCopy(const char *utf8) {
 	@autoreleasepool {
-		NSString *s = [NSString stringWithUTF8String:utf8];
-		if (s == nil) {
-			return 0;
-		}
-		NSPasteboard *pb = [NSPasteboard generalPasteboard];
-		[pb clearContents];
-		return [pb setString:s forType:NSPasteboardTypeString] ? 1 : 0;
+		return writeText([NSPasteboard generalPasteboard], utf8);
+	}
+}
+
+// Exercise the normal write path without touching the general pasteboard
+// or sending keystrokes to the window in front of Setup.
+int clipTest(const char *utf8) {
+	@autoreleasepool {
+		NSPasteboard *pb = [NSPasteboard pasteboardWithUniqueName];
+		NSString *text = writeText(pb, utf8) ? [pb stringForType:NSPasteboardTypeString] : nil;
+		int matches = text && strcmp(text.UTF8String, utf8) == 0;
+		[pb releaseGlobally];
+		return matches;
 	}
 }
 

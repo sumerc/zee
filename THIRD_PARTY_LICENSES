@@ -191,7 +191,7 @@ SOFTWARE.
    License: MIT
 --------------------------------------------------------------------------------
 
-The model Zee downloads is OpenAI's whisper-large-v3-turbo, converted to the
+The model Zee bundles is OpenAI's whisper-large-v3-turbo, converted to the
 GGML format and quantized (q5_0). No other modifications were made.
 
 MIT License

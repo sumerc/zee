@@ -7,9 +7,9 @@ surface, environment variables, building from source, and testing.
 
 | Command | What it does |
 |---|---|
-| `zee setup` | Interactive wizard: microphone + live transcription test, hotkey capture + fire test, permissions, cloud providers (each API key live-tested), optional local post-transcribe (downloads its model) |
+| `zee setup` | Interactive wizard: microphone + live transcription test, hotkey capture + fire test, permissions, cloud providers (each API key live-tested) |
 | `zee doctor` | Zero-question health check against your saved config: hold the hotkey, speak, release. Exit code reflects health |
-| `zee update` | Download + verify the latest release, swap it into place, then re-run setup (macOS drops permissions when the bundle changes) |
+| `zee update` | With Zee closed, download and verify the latest DMG, install it and reopen Zee. Restore any missing permissions in the app. |
 
 ## Flags
 
@@ -111,10 +111,7 @@ works with any provider for the transcription itself.
   A cloud rewrite has a 5 s budget, so pick a fast model: a slow or
   reasoning-heavy one times out on longer dictations and the raw transcript is
   pasted instead. For `local`, omit it for `gemma-4-e2b`, the one local model
-  for now. The installer does not download it (2.4 GB): `zee setup` offers it,
-  and while it is missing its entry in the **Model** list has a **Download**
-  button; the download shows its progress there, and the model can be picked
-  once it is on disk. zee loads the model
+  for now. Use **Download** in **Settings → Post-processing** to install it (2.4 GB). zee loads the model
   when a recording starts and keeps it in memory from then on. Its time grows with the length of the dictation, and it has no 5 s budget.
   For `command`, the name of one of `commands`.
 - `commands` — programs the `command` provider can run, by name; each shows
@@ -186,9 +183,14 @@ rotated at 10 MB), `crash_log.txt` (panics), and `transcribe_log.txt` (only with
 `audio.<ext>`, `transcript.txt`, `info.json` and, when post-transcribe rewrote
 it, `post_transcript.txt`; the folder is never pruned).
 
-## Other ways to install
+## Installation
 
-CLI binary, for terminal use:
+For the menu bar app, follow the [DMG and first-launch instructions](../README.md#install).
+Use the [menu bar to update Zee](../README.md#update).
+
+### Standalone CLI
+
+To run the command-line binary from a terminal, use the following commands.
 
 ```bash
 curl -L https://github.com/sumerc/zee/releases/latest/download/zee_darwin_arm64.tar.gz | tar xz
@@ -197,10 +199,6 @@ curl -L https://github.com/sumerc/zee/releases/latest/download/zee_darwin_arm64.
 
 > When run from a terminal, macOS attributes Microphone and Accessibility to the
 > **terminal app** (Ghostty, iTerm2, Terminal), not to zee.
-
-Or grab `Zee-<version>.dmg` from the
-[latest release](https://github.com/sumerc/zee/releases/latest), drag **Zee.app**
-to **Applications**, then `xattr -cr /Applications/Zee.app`.
 
 ## Build from source
 
@@ -216,6 +214,78 @@ make app          # macOS DMG
 The submodule, static libraries, and models are all handled by `make build`.
 
 ## Testing
+
+### Check a full DMG
+
+On an Apple Silicon Mac, run the automated check from the checkout.
+
+```bash
+make dmg-test
+```
+
+It builds a release DMG and installs it in a temporary directory. The
+packaged app transcribes a French clip with Whisper in automatic mode.
+The check serves the same DMG on localhost, verifies the download, swaps
+the app, and transcribes an English clip with Parakeet. It checks that
+the changed model is repaired and that the unchanged model, optional
+download and settings survive.
+
+This check runs without a microphone, cloud keys or the installed app.
+It does not test Gatekeeper, permission dialogs or a Finder relaunch.
+To repeat the check on the same build, run the following command.
+
+```bash
+make check-dmg VERSION=v0.0.1-local
+```
+
+### Try setup and updates manually
+
+On macOS, `make setup-test` builds and opens **/Applications/Zee Setup Test.app**.
+Quit the test and reopen it from Applications for another run. Rebuild only
+after changing the code. The test uses a temporary folder and resets Microphone
+and Accessibility for `com.zee.setup-test` on launch and on normal exit.
+To check app control, click **Allow**. If dragging the icon does not work,
+click **+** and choose **Zee Setup Test** in **Applications**. Enable the
+test app. Setup should show **Allowed** automatically.
+Setup and Setup Test both default to **Option + Space**. If regular Zee
+already uses that shortcut, quit it or select another shortcut in the test.
+**Done** on the final screen exits without starting the tray.
+
+Both the DMG and the test app include Whisper and Parakeet 110M.
+On launch, Zee copies new or changed bundled models to
+`~/Library/Application Support/zee/models/` and verifies each copy before
+replacing a file. Each model’s SHA-256 identifies its revision. Matching
+files stay in place. Setup works offline.
+Use **Settings → Transcribe** for more speech models and
+**Settings → Post-processing** for optional post-processing models and
+profiles. Downloads stay in your user folder across app replacements.
+
+In the test app, **Continue** lets you preview all three screens without
+granting permissions. To try dictation, grant microphone access. The
+regular app also requires Accessibility if Auto-paste is on.
+
+On **Test** or in **Settings → General**, click **Record shortcut** and
+press a modifier plus a key. Escape, a click, or switching windows cancels
+the change. Recording a shortcut here works with Auto-paste off and without
+Accessibility permission.
+
+On **Test**, choose a microphone and shortcut. Hold the shortcut and
+speak, then release it. You can also tap once to start and again to stop.
+For a mouse-only test, click **Start test**, then **Stop and transcribe**.
+Only a real shortcut press earns the shortcut check.
+
+Setup loads the speech model in the background on **Test** and
+reuses it for retries. Compare the transcript with what you said.
+Confirm it to see **You’re all set!** or select **Try again**.
+The Auto-paste check requires Accessibility and a successful readback
+from a temporary macOS pasteboard. It leaves your clipboard alone and
+sends no paste keystroke.
+
+On macOS, quit the disposable test before switching modes. Run
+`make update-test` to open the update preview in the same test app.
+It simulates the transfer and restart without changing Zee or its permissions.
+Choose **Run in Background** and use the test menu to reopen the window.
+**Later** keeps the pending update available until you quit Zee.
 
 ```bash
 make test                             # unit tests

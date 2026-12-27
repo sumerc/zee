@@ -21,6 +21,7 @@ import (
 	"zee/focus"
 	"zee/hotkey"
 	"zee/overlay"
+	"zee/permissions"
 	"zee/posttranscribe"
 	"zee/settings"
 	"zee/transcriber"
@@ -574,6 +575,42 @@ func TestSettingsEditWaitsForCycle(t *testing.T) {
 	}
 }
 
+type shortcutSpy struct {
+	*hotkey.FakeHotkey
+	events []string
+}
+
+func (s *shortcutSpy) Unregister() { s.events = append(s.events, "pause") }
+func (s *shortcutSpy) Register() error {
+	s.events = append(s.events, "restore")
+	return nil
+}
+
+func TestSettingsReleasesShortcutOnlyDuringCapture(t *testing.T) {
+	spy := &shortcutSpy{FakeHotkey: hotkey.NewFake()}
+	original := settingsHotkey
+	settingsHotkey = spy
+	defer func() { settingsHotkey = original }()
+	edits := make(chan func())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for f := range edits {
+			f()
+		}
+	}()
+	// First the window cancels normally. Then it exits while recording.
+	requests := strings.NewReader(`{"id":1,"shortcut_capture":true}
+{"id":2,"shortcut_capture":false}
+{"id":3,"shortcut_capture":true}`)
+	err := serveSettings(requests, io.Discard, edits, nil, nil)
+	close(edits)
+	<-done
+	if err != nil || !slices.Equal(spy.events, []string{"pause", "restore", "pause", "restore"}) {
+		t.Fatalf("shortcut lifecycle %v, err %v", spy.events, err)
+	}
+}
+
 // TestSettingsEditsKeepWriteBacks: zee is config.json's only writer. A
 // change from the window and what zee corrects in it (a hotkey it could not
 // register) are saved together, in one write, and the window's next change
@@ -742,5 +779,122 @@ func TestServeSettingsLineTooLong(t *testing.T) {
 	err := serveSettings(strings.NewReader(line), io.Discard, nil, nil, nil)
 	if !errors.Is(err, bufio.ErrTooLong) {
 		t.Errorf("err = %v, want bufio.ErrTooLong", err)
+	}
+}
+
+func TestFirstRunCloseWithoutSaving(t *testing.T) {
+	config.SetDir(t.TempDir())
+	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	ready, err := serveSetup(strings.NewReader("diagnostic\n"+`{"id":7,"setup":{"Op":"finish","Provider":"whisper","Model":"missing"}}`+"\n"), &out, config.Get())
+	if err != nil || ready {
+		t.Fatalf("closed setup: ready=%v err=%v", ready, err)
+	}
+	dec := json.NewDecoder(&out)
+	var initial, reply settings.Reply
+	if dec.Decode(&initial) != nil || dec.Decode(&reply) != nil || !initial.Settings.AutoPaste || reply.ID != 7 || reply.Err == "" {
+		t.Fatalf("unexpected setup replies: %+v %+v", initial, reply)
+	}
+	if _, err := os.Stat(config.SettingsPath()); !os.IsNotExist(err) {
+		t.Fatal("closing setup saved defaults")
+	}
+}
+
+func TestOnlyDisposableSetupCanDismissPreview(t *testing.T) {
+	old := setupTest
+	defer func() { setupTest = old }()
+	for _, build := range []string{"", "yes"} {
+		setupTest = build
+		var out bytes.Buffer
+		ready, err := serveSetup(strings.NewReader(`{"id":8,"setup":{"Op":"dismiss"}}`+"\n"), &out, config.Settings{})
+		if err != nil || ready {
+			t.Fatalf("preview started the tray or failed: %v", err)
+		}
+		dec := json.NewDecoder(&out)
+		var initial, reply settings.Reply
+		if dec.Decode(&initial) != nil || dec.Decode(&reply) != nil || reply.ID != 8 || (reply.Err == "") != (build == "yes") {
+			t.Fatalf("unexpected dismissal response for build %q: %+v", build, reply)
+		}
+	}
+}
+
+func TestFirstRunExistingInstall(t *testing.T) {
+	config.SetDir(t.TempDir())
+	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
+	transcriber.SetKeySource(func(string) string { return "test" })
+	defer transcriber.SetKeySource(func(string) string { return "" })
+	if err := config.Save(config.Settings{Provider: "groq", Language: "tr"}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := firstRun(false); err != nil || !ok || config.Get().Language != "tr" {
+		t.Fatalf("should bypass setup: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestUpdatePermissions(t *testing.T) {
+	never := func() bool { t.Fatal("queried Accessibility with Auto-paste off"); return false }
+	for _, mic := range []permissions.MicStatus{permissions.MicGranted, permissions.MicDenied, permissions.MicNotDetermined} {
+		if needsPermissions(false, mic, never) != (mic != permissions.MicGranted) {
+			t.Errorf("wrong mic decision for %v", mic)
+		}
+		for _, ax := range []bool{true, false} {
+			if needsPermissions(true, mic, func() bool { return ax }) != (mic != permissions.MicGranted || !ax) {
+				t.Errorf("mic %v ax %v", mic, ax)
+			}
+		}
+	}
+}
+
+func TestUpdateProgressAndInstallGate(t *testing.T) {
+	u := updater{state: settings.UpdateState{Phase: "downloading", Preview: true}}
+	u.progress(300, 800)
+	if label := updateLabel(u.state); label != "Downloading Update · 37%" {
+		t.Fatal(label)
+	}
+	u.action("install")
+	u.action("download")
+	if u.state.Phase != "downloading" {
+		t.Fatal("accepted an action during download")
+	}
+	u.progress(0, 0)
+	u.action("install")
+	if u.state.Phase != "verifying" {
+		t.Fatal("accepted install before verification")
+	}
+}
+
+func TestUpdateNotificationWaitsForIdleAndIgnoresStaleResults(t *testing.T) {
+	var out bytes.Buffer
+	u := updater{window: json.NewEncoder(&out)}
+	u.state.Phase = "offer"
+	go u.notifyWhenIdle("offer", false)
+	take := func() func() {
+		t.Helper()
+		select {
+		case notify := <-settingsEdits:
+			return notify
+		case <-time.After(time.Second):
+			t.Fatal("notification was not queued for the next idle cycle")
+			return nil
+		}
+	}
+	notify := take()
+	if out.Len() != 0 {
+		t.Fatal("update stole focus before dictation finished")
+	}
+	u.state.Phase = "downloading"
+	notify()
+	if out.Len() != 0 {
+		t.Fatal("showed an obsolete offer after download started")
+	}
+	u.state.Phase = "ready"
+	go u.notifyWhenIdle("ready", false)
+	take()()
+	var reply settings.Reply
+	if err := json.NewDecoder(&out).Decode(&reply); err != nil || !reply.Show {
+		t.Fatalf("expected ready notification: %v", err)
 	}
 }

@@ -43,10 +43,13 @@ for doc in LICENSE THIRD_PARTY_LICENSES; do
 	fi
 done
 
+(cd "$SCRIPT_DIR/.." && go run ./cmd/localmodels bundle "$APP")
+
 # Nested code first: the bundle signature covers zee-settings only once it is
 # signed itself.
 codesign --force --sign - --identifier com.zee.app.settings "$APP/Contents/MacOS/zee-settings"
 codesign --force --sign - --identifier com.zee.app "$APP"
+codesign --verify --deep --strict "$APP"
 
 if [[ -n "${4:-}" ]]; then
 	ditto -c -k --sequesterRsrc --keepParent "$APP" "$4"

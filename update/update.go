@@ -17,7 +17,7 @@ func ReleaseURL(version string) string {
 	return fmt.Sprintf("https://github.com/%s/releases/tag/%s", Repo, version)
 }
 
-func (r Release) AssetName() string { return "Zee-" + r.Version + ".zip" }
+func (r Release) AssetName() string { return "Zee-" + r.Version + ".dmg" }
 
 func (r Release) AssetURL() string {
 	return fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", Repo, r.Version, r.AssetName())

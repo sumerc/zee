@@ -30,3 +30,18 @@ func TestMicStatusString(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessibilityPaneForVersion(t *testing.T) {
+	for version, want := range map[string]string{
+		"":       "Accessibility",
+		"26.7.1": "Accessibility",
+		"27.0":   "Device Control and Data Access",
+		"27.2.1": "Device Control and Data Access",
+		"27.3":   "System & App Protection Override",
+		"27.10":  "System & App Protection Override",
+	} {
+		if got := accessibilityPaneForVersion(version); got != want {
+			t.Errorf("macOS %s: got %q want %q", version, got, want)
+		}
+	}
+}

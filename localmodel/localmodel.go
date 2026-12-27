@@ -80,7 +80,7 @@ type Model struct {
 	SizeBytes    int64
 	Decoder      int  // parakeet head: 0=default, 1=ctc, 2=tdt (ignored by whisper)
 	Multilingual bool // true => non-English supported; false => English-only
-	PreFetch     bool // install.sh pre-fetches it
+	PreFetch     bool // included in the app bundle and fetched by make build
 	// Source is the full download URL of a model that is not in the models
 	// release: GitHub caps a release file at 2 GiB. It must name an immutable
 	// revision (a commit, not a branch), so SHA256 always matches.
@@ -189,7 +189,7 @@ func ByID(id string) (Model, bool) {
 // Default returns the model loaded at startup (110m English).
 func Default() Model { m, _ := ByID(ID110mEN); return m }
 
-// Dir is where ggufs live, in priority order:
+// Dir is the writable directory for model downloads, in priority order:
 //   - $ZEE_MODELS_DIR override (set by `make download-models` and the tests);
 //   - dev builds: the versioned folder next to the binary,
 //     <exe dir>/models/local/<Version>, when it exists (populated by
@@ -212,8 +212,107 @@ func Dir() string {
 	return filepath.Join(config.Dir(), "models")
 }
 
-// Path is the on-disk location of a model's gguf (whether or not it exists).
+// BundleDir holds the signed, read-only speech models in a macOS app.
+func BundleDir(app string) string {
+	return filepath.Join(app, "Contents", "Resources", "models")
+}
+
 func Path(m Model) string { return filepath.Join(Dir(), m.Filename) }
+
+// SyncBundle copies only new or changed defaults. A checksum is the revision
+// of one model, independent of the release containing it. An unchanged file
+// with a matching receipt needs no hashing on subsequent launches.
+func SyncBundle() error {
+	app, ok := config.AppBundlePath()
+	if !ok || os.Getenv("ZEE_MODELS_DIR") != "" {
+		return nil
+	}
+	for _, m := range models {
+		if !m.PreFetch {
+			continue
+		}
+		if err := syncModel(m, BundleDir(app), Dir()); err != nil {
+			return fmt.Errorf("install bundled model %s: %w", m.Filename, err)
+		}
+	}
+	return nil
+}
+
+func syncModel(m Model, srcDir, destDir string) error {
+	if err := os.MkdirAll(destDir, 0755); err != nil {
+		return err
+	}
+	path := filepath.Join(destDir, m.Filename)
+	receipt := filepath.Join(destDir, "."+m.Filename+".sha256")
+	stamp := func(fi os.FileInfo) string {
+		return fmt.Sprintf("%s %d\n", m.SHA256, fi.ModTime().UnixNano())
+	}
+	if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && fi.Size() == m.SizeBytes {
+		if saved, _ := os.ReadFile(receipt); string(saved) == stamp(fi) {
+			return nil
+		}
+		// Adopt an older installation without rewriting matching weights.
+		if err := verifyCopy(path, io.Discard, m); err == nil {
+			return writeReceipt(receipt, stamp(fi))
+		}
+	}
+	tmp, err := os.CreateTemp(destDir, ".bundled-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	err = verifyCopy(filepath.Join(srcDir, m.Filename), tmp, m)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return err
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	return writeReceipt(receipt, stamp(fi))
+}
+
+func writeReceipt(path, data string) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".receipt-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = io.WriteString(f, data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func verifyCopy(path string, dst io.Writer, m Model) error {
+	src, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(dst, h), src)
+	if err != nil {
+		return err
+	}
+	if n != m.SizeBytes || hex.EncodeToString(h.Sum(nil)) != m.SHA256 {
+		return fmt.Errorf("size or SHA-256 mismatch for %s", m.Filename)
+	}
+	return nil
+}
 
 // Present reports whether the model's gguf exists on disk at the right size.
 // (A size check is cheap and catches truncated/aborted downloads; the full
