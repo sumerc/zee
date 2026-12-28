@@ -297,7 +297,12 @@ func save(s Settings) error {
 	}
 	data = append(data, '\n')
 
-	tmp, err := os.CreateTemp(d, ".config-*.json")
+	return WritePrivate(settingsPath(), data)
+}
+
+// WritePrivate atomically replaces a settings file with owner-only access.
+func WritePrivate(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".config-*.json")
 	if err != nil {
 		return fmt.Errorf("create temp: %w", err)
 	}
@@ -313,7 +318,7 @@ func save(s Settings) error {
 		return fmt.Errorf("close temp: %w", err)
 	}
 
-	if err := os.Rename(tmpPath, settingsPath()); err != nil {
+	if err := os.Rename(tmpPath, path); err != nil {
 		os.Remove(tmpPath)
 		return fmt.Errorf("rename: %w", err)
 	}

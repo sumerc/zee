@@ -22,6 +22,10 @@ main { overflow-y:auto; padding-bottom:10px }
 section { max-width:568px; height:auto }
 .hero { text-align:center; margin:14px 0 22px }
 .hero img { width:74px; height:74px }
+.workflow { min-height:100%; justify-content:center; padding-bottom:40px }
+.workflow .hero { margin:0 0 20px }
+.workflow .hero svg { width:54px; height:54px; padding:11px; margin-bottom:6px; border-radius:16px; color:var(--accent); background:var(--sel); fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round }
+.workflow .note { text-align:center }
 h1 { font-size:25px; letter-spacing:-.55px; margin:4px 0; line-height:1.25 }
 p { margin:0; color:var(--muted) }
 .hero p { font-size:14px }
@@ -40,7 +44,8 @@ footer { border-top:1px solid var(--line); padding:15px 30px; display:flex; alig
 @media (prefers-color-scheme:dark) { #message { color:#ff6961 } }
 #next { min-width:106px }
 #trial { font-size:11px; font-weight:500; color:var(--muted) }
-#practice { position:relative; margin-top:16px; padding:18px; text-align:center }
+#practice { position:relative; padding:18px; text-align:center }
+#testInput { font-size:13px; margin:0 0 18px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 #bars { display:flex; justify-content:center; align-items:center; gap:3px; height:36px; margin-bottom:8px }
 #bars i { width:3px; height:5px; border-radius:3px; background:var(--accent); transition:height .1s }
 #heard { font-size:16px; line-height:1.4; max-height:90px; overflow:auto; overflow-wrap:anywhere; white-space:pre-wrap; -webkit-user-select:text }
@@ -65,8 +70,8 @@ footer { border-top:1px solid var(--line); padding:15px 30px; display:flex; alig
 <body>
 <header aria-label="Setup progress">
   <button disabled class="on" aria-current="step"><b aria-hidden="true">1</b>Permissions</button><i></i>
-  <button disabled><b aria-hidden="true">2</b>Test</button><i></i>
-  <button disabled><b aria-hidden="true">3</b>Done</button>
+  <button disabled><b aria-hidden="true">2</b>Microphone &amp; Shortcut</button><i></i>
+  <button disabled><b aria-hidden="true">3</b>Test</button>
 </header>
 <main>
 <section class="on">
@@ -95,15 +100,24 @@ footer { border-top:1px solid var(--line); padding:15px 30px; display:flex; alig
   </div>
   <p class="note" id="guide">You can change these choices later in Settings.</p>
 </section>
-<section>
-  <div class="hero"><h1>Test</h1><p>Your voice stays on this Mac. Your clipboard stays untouched.</p></div>
+<section class="workflow">
+  <div class="hero">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M9 22h6"/></svg>
+    <h1>Microphone &amp; Shortcut</h1><p>Choose how you want to dictate in Zee.</p></div>
   <div class="card">
     <div class="row"><label class="label" for="device-button">Microphone</label><div class="picker" id="device"></div></div>
     <div class="row"><label class="label" for="shortcut-button">Shortcut</label><div class="picker" id="shortcut"></div>
       <button class="btn" id="capture">Record shortcut</button>
     </div>
   </div>
+  <p class="note">You can change both later in Settings.</p>
+</section>
+<section class="workflow">
+  <div class="hero">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4M6 7v10M10 3v18M14 8v8M18 5v14M22 10v4"/></svg>
+    <h1>Test</h1><p>Your voice stays on this Mac. Your clipboard stays untouched.</p></div>
   <div class="card" id="practice">
+    <p id="testInput"></p>
     <div id="bars" aria-hidden="true"></div>
     <p id="resultLabel" hidden></p>
     <div id="heard" aria-live="polite"></div>

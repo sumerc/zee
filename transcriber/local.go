@@ -3,6 +3,7 @@ package transcriber
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -171,7 +172,19 @@ func (p *localProvider) loadLocked() (localEngine, error) {
 	}
 	var eng localEngine
 	if err == nil {
+		// Register before allocating GPU resources. Shutdown takes a
+		// snapshot, then waits on loadMu without holding the registry lock.
+		residentMu.Lock()
+		if stopping {
+			residentMu.Unlock()
+			return nil, fmt.Errorf("%s is shutting down", p.name)
+		}
+		resident[p] = true
+		residentMu.Unlock()
 		eng, err = p.open(m) // slow; mu released
+	}
+	if eng == nil {
+		p.forget()
 	}
 
 	p.mu.Lock()
@@ -336,6 +349,32 @@ func (p *localProvider) readyEngine() (localEngine, error) {
 	return p.loadLocked()
 }
 
+// Setup, doctor and the menu can each own a model. Keep track of live
+// allocations so even a signal during warmup has a synchronous exit path.
+var (
+	residentMu sync.Mutex
+	resident   = make(map[*localProvider]bool)
+	stopping   bool
+)
+
+// Shutdown prevents new loads and waits for all active models to close.
+// It is terminal for this process. Normal provider switches use Close.
+func Shutdown() {
+	residentMu.Lock()
+	stopping = true
+	active := maps.Clone(resident)
+	residentMu.Unlock()
+	for p := range active {
+		p.Close()
+	}
+}
+
+func (p *localProvider) forget() {
+	residentMu.Lock()
+	delete(resident, p)
+	residentMu.Unlock()
+}
+
 // Close frees the loaded model. It waits out any in-flight background load
 // (loadMu) so it can't free an engine a loader is about to publish. The provider
 // is reusable afterwards (the next session reloads lazily, in its Close).
@@ -350,4 +389,5 @@ func (p *localProvider) Close() {
 	if eng != nil {
 		eng.Close()
 	}
+	p.forget()
 }

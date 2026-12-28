@@ -829,6 +829,7 @@ func main() {
 	// so it needs its own Dock icon and a place in the app switcher.
 	policy := application.ActivationPolicyAccessory
 	if setupMode {
+		windowID = "zee-setup-"
 		policy = application.ActivationPolicyRegular
 		title, page, height = "Set up Zee", "/setup.html", 620
 		if repairMode {
@@ -878,6 +879,13 @@ func main() {
 	// When started hidden, stay hidden unless zee already asked to show it.
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		startMu.Lock()
+		// Parent EOF can precede app.Run. Wails cannot quit until its
+		// platform app is initialized, so honor the pending quit here.
+		if quitting.Load() {
+			startMu.Unlock()
+			app.Quit()
+			return
+		}
 		started = true
 		show := !*startHidden || wantShow
 		startMu.Unlock()
@@ -916,8 +924,13 @@ func main() {
 	// stdin is a pipe from zee, which closes when zee quits, and the window
 	// goes with it.
 	zee = connect(os.Stdin, os.Stdout, showWindow, func() {
+		startMu.Lock()
 		quitting.Store(true)
-		app.Quit()
+		running := started
+		startMu.Unlock()
+		if running {
+			app.Quit()
+		}
 	})
 	if err := app.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "zee-settings:", err)

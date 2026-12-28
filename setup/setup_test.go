@@ -213,8 +213,12 @@ func TestSetupDetectsAccessibilityChangesAfterOpeningSettings(t *testing.T) {
 	if w.accessibility("status", initial, trusted) || w.accessibility("accessibility", initial, trusted) {
 		t.Fatal("setup reported access before the grant")
 	}
+	resumed := w.Reopen()
+	if !resumed.watchAX || (&Window{}).Reopen().watchAX {
+		t.Fatal("resume must remember whether the user opened Accessibility")
+	}
 	for _, granted = range []bool{true, false, true} {
-		if got := w.accessibility("status", initial, trusted); got != granted {
+		if got := resumed.accessibility("status", initial, trusted); got != granted {
 			t.Fatalf("live Accessibility = %v, want %v", got, granted)
 		}
 	}
@@ -302,5 +306,36 @@ func TestSetupLocalDictation(t *testing.T) {
 	res, err = w.transcribeTest(a, sampleSpeechPCM)
 	if err != nil || !res.Verified || !res.ShortcutTested {
 		t.Fatalf("shortcut test: %+v, %v", res, err)
+	}
+}
+
+func TestUnavailableShortcutLeavesPreviousResult(t *testing.T) {
+	saved := Action{Device: "USB", Hotkey: hotkey.DefaultCombo()}
+	w := Window{tested: &saved}
+	invalid := hotkey.Combo{Key: 12, Label: "Q"}
+	if _, err := w.Handle(Action{Op: "shortcut", Hotkey: invalid}); err == nil || !w.passed(saved) {
+		t.Fatalf("invalid shortcut replaced the passed test: %v", err)
+	}
+}
+
+func TestCLIChoiceInvalidatesDraftBeforeCompletion(t *testing.T) {
+	config.SetDir(t.TempDir())
+	defer config.SetDir("")
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	saveCLIChoice(func(s *config.Settings) { s.Device = "Original" })
+	if _, err := os.Stat(PendingPath()); !os.IsNotExist(err) {
+		t.Fatal("created a marker without a draft")
+	}
+	if err := config.WritePrivate(PendingPath(), []byte(`{"Op":"arm","Device":"USB"}`)); err != nil {
+		t.Fatal(err)
+	}
+	saveCLIChoice(func(s *config.Settings) { s.Device = "AirPods" })
+	if b, err := os.ReadFile(PendingPath()); err != nil || len(b) != 0 {
+		t.Fatalf("expected empty marker, got %q, %v", b, err)
+	}
+	if err := config.Load(); err != nil || config.Get().Device != "AirPods" {
+		t.Fatal("CLI change lost")
 	}
 }

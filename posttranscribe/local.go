@@ -27,6 +27,7 @@ const tryTokens = 128
 // the whole GGUF and uploads it to the GPU, which costs more than a rewrite.
 var (
 	localMu    sync.Mutex
+	stopped    bool
 	loaded     *llama.Model
 	loadedPath string
 	// unloads tracks Release's background unloads, so a test can wait for them.
@@ -79,6 +80,9 @@ func Download(c config.PostTranscribe, progress func(fraction float64)) error {
 func loadLocal(m localmodel.Model) (*llama.Model, error) {
 	localMu.Lock()
 	defer localMu.Unlock()
+	if stopped {
+		return nil, fmt.Errorf("post-processing is shutting down")
+	}
 	path := localmodel.Path(m)
 	if loaded != nil && loadedPath == path {
 		return loaded, nil
@@ -128,11 +132,23 @@ func warmLocal(m localmodel.Model) {
 // background.
 func unloadLocal() {
 	localMu.Lock()
-	l := loaded
-	loaded, loadedPath = nil, ""
-	localMu.Unlock()
-	if l != nil {
-		l.Close()
+	defer localMu.Unlock()
+	closeLocalLocked()
+}
+
+// Shutdown also blocks late warmups and Settings tests. Hold localMu
+// through Close so a background unload cannot outlive process shutdown.
+func Shutdown() {
+	localMu.Lock()
+	defer localMu.Unlock()
+	stopped = true
+	closeLocalLocked()
+}
+
+func closeLocalLocked() {
+	if loaded != nil {
+		loaded.Close()
+		loaded, loadedPath = nil, ""
 	}
 }
 

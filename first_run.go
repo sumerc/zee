@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"zee/alert"
 	"zee/config"
@@ -19,6 +20,7 @@ import (
 	"zee/settings"
 	"zee/setup"
 	"zee/transcriber"
+	"zee/tray"
 )
 
 // Set only on the disposable test bundle. Never enter the tray or use the
@@ -64,7 +66,7 @@ func runSetupTest() {
 		alert.Error("macOS kept a previous permission. Quit and reopen Zee Setup Test to start fresh.")
 		return
 	}
-	if _, err := firstRun(true); err != nil {
+	if _, err := firstRun(true, &setup.Window{}); err != nil {
 		alert.Error(err.Error())
 	}
 }
@@ -81,12 +83,12 @@ func resetSetupTestPermissions() error {
 
 // Run before loadConfig, which can create config.json when it normalizes
 // post-processing defaults. Closing Setup must leave a fresh launch fresh.
-func firstRun(test bool) (bool, error) {
+func firstRun(test bool, session *setup.Window) (bool, error) {
 	if err := config.Load(); err != nil {
 		return false, err
 	}
 	s := config.Get()
-	pending := filepath.Join(config.Dir(), "setup-test-pending")
+	pending := setup.PendingPath()
 	repair := false
 	if !test {
 		if _, err := os.Stat(config.SettingsPath()); err == nil {
@@ -140,16 +142,37 @@ func firstRun(test bool) (bool, error) {
 		return false, err
 	}
 	log.Info(fmt.Sprintf("setup opened repair=%t", repair))
-	ok, err := serveSetup(out, in, s, repair)
+	// On Quit during a resumed test, let the helper exit on EOF so
+	// serveSetup can stop capture and release its own local model.
+	closed := make(chan struct{})
+	defer close(closed)
+	go func() {
+		select {
+		case <-tray.Done():
+			in.Close()
+		case <-closed:
+		}
+	}()
+	session.Existing = repair
+	ok, err := serveSetup(out, in, s, session)
 	log.Info(fmt.Sprintf("setup closed completed=%t", ok))
 	// EOF tells the helper to quit after a successful Finish.
 	in.Close()
 	io.Copy(io.Discard, out)
-	if waitErr := cmd.Wait(); waitErr != nil {
+	waitErr := cmd.Wait()
+	select {
+	case <-tray.Done():
+		return false, nil
+	default:
+	}
+	if waitErr != nil {
 		return false, fmt.Errorf("setup window: %w\n%s", waitErr, strings.TrimSpace(string(tail.buf)))
 	}
-	if ok && repair && err == nil {
+	if ok && err == nil {
 		err = os.Remove(pending)
+		if os.IsNotExist(err) {
+			err = nil
+		}
 	}
 	return ok, err
 }
@@ -157,22 +180,53 @@ func firstRun(test bool) (bool, error) {
 // macOS can relaunch Zee immediately after a grant. Until Done, a
 // successful permission check alone must not bypass the dictation test.
 func resumeSetup(pending string, needsAccess bool) (bool, error) {
-	if needsAccess {
-		return true, os.WriteFile(pending, nil, 0600)
-	}
 	_, err := os.Stat(pending)
 	if os.IsNotExist(err) {
-		return false, nil
+		if !needsAccess {
+			return false, nil
+		}
+		return true, config.WritePrivate(pending, nil)
 	}
 	return true, err
+}
+
+// The old, empty repair marker still means a test is required. Persist only
+// selections, never the transcript, permission grants or a passed result.
+func loadDraft() *setup.Action {
+	data, err := os.ReadFile(setup.PendingPath())
+	if len(data) == 0 || err != nil {
+		return nil
+	}
+	var draft setup.Action
+	if json.Unmarshal(data, &draft) != nil || (draft.Op != "arm" && draft.Op != "draft" && draft.Op != "select") {
+		return nil
+	}
+	return &draft
+}
+
+func saveDraft(a setup.Action) error {
+	data, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(config.Dir(), 0700); err != nil {
+		return err
+	}
+	return config.WritePrivate(setup.PendingPath(), data)
 }
 
 func needsPermissions(paste bool, mic permissions.MicStatus, trusted func() bool) bool {
 	return mic != permissions.MicGranted || (paste && !trusted())
 }
 
-func serveSetup(r io.Reader, w io.Writer, initial config.Settings, existing bool) (bool, error) {
-	session := setup.Window{Existing: existing}
+func serveSetup(r io.Reader, w io.Writer, initial config.Settings, session *setup.Window) (completed bool, err error) {
+	// Closing the window can race any reply, including the initial one.
+	// firstRun still waits for the helper and reports abnormal exits.
+	defer func() {
+		if errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe) {
+			err = nil
+		}
+	}()
 	defer session.Close()
 	enc := json.NewEncoder(w)
 	if err := enc.Encode(settings.Reply{Settings: initial}); err != nil {
@@ -191,7 +245,26 @@ func serveSetup(r io.Reader, w io.Writer, initial config.Settings, existing bool
 		if setupTest == "yes" && req.Setup.Op == "dismiss" {
 			return false, enc.Encode(settings.Reply{ID: req.ID, Setup: &setup.Progress{}})
 		}
-		state, err := session.Handle(*req.Setup)
+		a := *req.Setup
+		var state setup.Progress
+		var err error
+		switch a.Op {
+		case "load":
+			state, err = session.Handle(setup.Action{Op: "status"})
+			state.Draft = loadDraft()
+		case "draft", "select":
+			err = saveDraft(a)
+		default:
+			state, err = session.Handle(a)
+			if err == nil && (a.Op == "arm" || a.Op == "shortcut") {
+				if a.Op == "shortcut" {
+					a.Op = "select"
+				}
+				if err = saveDraft(a); err != nil {
+					session.Handle(setup.Action{Op: "cancel"})
+				}
+			}
+		}
 		// Log transitions only. The transcript, audio and typed keys stay
 		// out of the diagnostic log, including during frequent status reads.
 		status := fmt.Sprintf("phase=%s mic=%s accessibility=%t shortcut=%t pasteboard=%t",
@@ -209,7 +282,7 @@ func serveSetup(r io.Reader, w io.Writer, initial config.Settings, existing bool
 			reply.Err = err.Error()
 		}
 		if err := enc.Encode(reply); err != nil {
-			return false, err
+			return state.Phase == "finished", err
 		}
 		if state.Phase == "finished" {
 			return true, nil
