@@ -188,6 +188,43 @@ it, `post_transcript.txt`; the folder is never pruned).
 For the menu bar app, follow the [DMG and first-launch instructions](../README.md#install).
 Use the [menu bar to update Zee](../README.md#update).
 
+### Verify the download
+
+Zee uses an ad-hoc signature. Apple has not notarized it, so macOS may
+block the first launch. Only proceed if you trust the source and the DMG
+matches the checksum on the [Zee release page](https://github.com/sumerc/zee/releases).
+
+1. Find `checksums.txt` for the version you downloaded.
+2. In Terminal, type `shasum -a 256` followed by a space. Drag the downloaded
+   DMG into Terminal and press Return.
+3. Compare the result with the entry for that exact DMG in `checksums.txt`.
+   If they differ, stop and download the file again.
+
+If the hashes match and macOS cannot verify the developer, choose
+[**System Settings → Privacy & Security → Open Anyway**](https://support.apple.com/en-us/102445)
+or use the [one-time Terminal command](../README.md#install) to remove
+quarantine from the installed Zee app.
+
+### Troubleshoot permissions
+
+If you see **Welcome back to Zee** after replacing the app, Zee found your
+saved settings. Restore the missing permissions and repeat the dictation
+test. Click **Done** to save your choices.
+
+- **Microphone** — If you denied access, click **Open Settings…** in Setup
+  and enable Zee under **Privacy & Security → Microphone**.
+- **Auto-paste** — Click **Allow** in Setup. Enable Zee in the pane that
+  opens. If Zee is missing, drag the floating Zee icon into the list or
+  click **+** and select **Zee** in **Applications**.
+- **Zee is already enabled but access still fails** — Select Zee in the
+  Auto-paste permission list, click **−**, then add Zee again and enable it.
+
+On macOS Tahoe, the Auto-paste pane is [**Accessibility**](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac).
+On macOS 27, look for **Device Control and Data Access**. Starting with
+[macOS 27.3](https://developer.apple.com/news/?id=oqng0zjk), use
+**System & App Protection Override** for app control. You can also turn off
+Auto-paste and choose **Copy Last Recorded Text** from the menu bar.
+
 ### Standalone CLI
 
 To run the command-line binary from a terminal, use the following commands.

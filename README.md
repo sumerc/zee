@@ -57,30 +57,17 @@
 
 ## Install
 
-1. On an Apple Silicon Mac, download **`Zee-<version>.dmg`** from
-   [Releases](https://github.com/sumerc/zee/releases). The setup window and
-   bundled speech models are available from **v0.6.0-rc.1** onward.
+1. On an Apple Silicon Mac, [download the Zee DMG](https://github.com/sumerc/zee/releases) for **v0.6.0-rc.1 or later**.
 2. Quit Zee if it’s running. Open the DMG and drag **Zee** to **Applications**.
-   Choose **Replace** if you already have Zee.
+   If prompted, choose **Replace**. Your settings and models stay in place.
 3. Open **Zee** from **Applications**.
 
 <p align="center">
   <img src="docs/images/install.png" width="600" alt="Drag the Zee icon on the left to the Applications folder on the right.">
 </p>
 
-Replacing Zee keeps your settings and downloaded models. If macOS asks
-for access again, Zee loads your saved choices. Restore the missing
-permissions and confirm a short dictation test.
-
-### If macOS cannot verify the developer
-
-Zee uses an ad-hoc signature. Apple has not notarized it, so macOS may
-block the first launch. Proceed only if you trust the source and the DMG’s
-SHA-256 matches its entry in `checksums.txt` on the release page.
-
-Choose [**System Settings → Privacy & Security → Open Anyway**](https://support.apple.com/en-us/102445).
-Alternatively, run this command once in Terminal to remove the quarantine
-attribute from Zee only, then reopen Zee.
+**If macOS cannot verify the developer**, [verify the download](docs/reference.md#verify-the-download).
+Then run this once in Terminal and reopen Zee.
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/Zee.app"
@@ -88,31 +75,16 @@ xattr -dr com.apple.quarantine "/Applications/Zee.app"
 
 ### Set up Zee
 
-1. **Permissions** — Allow Microphone. For Auto-paste, click **Allow** and
-   enable Zee in the privacy pane shown in Setup. If Zee is missing, click
-   **+** and select **Zee** in **Applications**. You can also drag the
-   floating icon into the list. If Zee is already enabled but Auto-paste
-   still has no access, select Zee, click **−**, drag Zee back into the
-   list and enable it again.
-2. **Microphone & Shortcut** — Choose the microphone you want to use.
-   Keep **Option + Space** or click **Record shortcut** to set your own.
-3. **Test** — Hold the shortcut, speak, then release it. Check the
-   transcript and select **Yes, that’s right** or **Try again**.
+1. **Permissions** — Allow microphone access. For Auto-paste, click **Allow** and enable Zee in System Settings.
+2. **Microphone & Shortcut** — Choose a microphone and keep **Option + Space** or record a shortcut.
+3. **Test** — Hold the shortcut, speak, then release it. Confirm the transcript and click **Done**.
 
 <p align="center">
   <a href="docs/images/setup-input.png"><img src="docs/images/setup-input.png" width="600" alt="Microphone and Shortcut in Setup with MacBook Pro Microphone and Option + Space selected"></a>
 </p>
 
-On **You’re all set!**, click **Done** to save your choices and start
-dictating. If you close Setup early, choose **Resume Setup…** in the
-menu bar. Zee keeps your choices and checks permissions again. You still
-need to complete the test.
-
-On macOS Tahoe, the pane is [**Accessibility**](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac).
-On macOS 27, look for **Device Control and Data Access**. Starting with
-[macOS 27.3](https://developer.apple.com/news/?id=oqng0zjk), use
-**System & App Protection Override** for app control. You can leave
-Auto-paste off and copy transcripts from the menu bar.
+Closed Setup early? Choose **Resume Setup…** from the menu bar.
+[Troubleshoot permissions](docs/reference.md#troubleshoot-permissions).
 
 ### Local models
 
