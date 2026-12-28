@@ -264,16 +264,16 @@ Use **Settings → Transcribe** for more speech models and
 **Settings → Post-processing** for optional post-processing models and
 profiles. Downloads stay in your user folder across app replacements.
 
-In the test app, **Continue** lets you preview all three screens without
+In the test app, **Continue** lets you preview all three steps and the completion screen without
 granting permissions. To try dictation, grant microphone access. The
 regular app also requires Accessibility if Auto-paste is on.
 
-On **Test** or in **Settings → General**, click **Record shortcut** and
+On **Microphone & Shortcut** or in **Settings → General**, click **Record shortcut** and
 press a modifier plus a key. Escape, a click, or switching windows cancels
 the change. Recording a shortcut here works with Auto-paste off and without
 Accessibility permission.
 
-On **Test**, choose a microphone and shortcut. Hold the shortcut and
+Choose the microphone on the same page. On **Test**, hold the shortcut and
 speak, then release it. You can also tap once to start and again to stop.
 For a mouse-only test, click **Start test**, then **Stop and transcribe**.
 Only a real shortcut press earns the shortcut check.
@@ -289,7 +289,18 @@ On macOS, quit the disposable test before switching modes. Run
 `make update-test` to open the update preview in the same test app.
 It simulates the transfer and restart without changing Zee or its permissions.
 Choose **Run in Background** and use the test menu to reopen the window.
-**Later** keeps the pending update available until you quit Zee.
+In the preview, **Later** keeps the simulated update until you quit.
+In the installed app, **Later** keeps the verified DMG across restarts.
+**Check for Newer** lets you keep that DMG or download a newer version.
+While the replacement downloads, Zee needs space for both files.
+If you pause the replacement, choose **Check for Newer** and **Download**
+to resume it. The saved version stays available until the new one passes
+verification. If the newer download finished but Zee could not copy the app,
+choose **Retry** beside its version to prepare it offline. To free disk
+space instead, choose **Discard…** and confirm the newer version. Zee keeps
+the verified installer.
+**Cancel** pauses a transfer. **Resume Update…** continues the download
+from the last saved byte when the server supports it.
 
 ```bash
 make test                             # unit tests

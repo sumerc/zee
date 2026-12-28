@@ -2,9 +2,28 @@ package tray
 
 import (
 	"testing"
+	"time"
 
 	"zee/transcriber"
 )
+
+func TestUpdateProgressDoesNotNeedRecordingLock(t *testing.T) {
+	// A native Record click can be waiting on this lock while AppKit
+	// needs its main thread to service the next progress update.
+	trayMu.Lock()
+	defer trayMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		SetUpdateTitle("Downloading Update · 50%")
+		SetUpdateTitle("Check for Updates…")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("updating the menu depends on the recording lock")
+	}
+}
 
 // TestEffectiveLang covers the language-preference derivation: a model that
 // can't offer the user's intended language falls back to its own default, but

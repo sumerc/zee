@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"zee/transcriber"
 )
 
 // readLine reads one line from stdin without any buffering, so it never swallows
@@ -38,5 +40,6 @@ func exitInterrupted() {
 	fmt.Print("\r\n")
 	fmt.Println("Interrupted — everything configured so far is saved. Re-run `zee setup` to continue.")
 	fmt.Println()
+	transcriber.Shutdown()
 	os.Exit(130)
 }

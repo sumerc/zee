@@ -29,7 +29,7 @@
   <tr>
     <td width="50%" valign="top">
       <a href="docs/images/setup.png"><img src="docs/images/setup.png" alt="Setup shows a sample transcript and successful microphone, shortcut, transcription and auto-paste checks"></a><br>
-      <strong>Setup</strong><br>
+      <strong>Dictation test</strong><br>
       Try your shortcut and check what Zee heard.
     </td>
     <td width="50%" valign="top">
@@ -94,10 +94,19 @@ xattr -dr com.apple.quarantine "/Applications/Zee.app"
    floating icon into the list. If Zee is already enabled but Auto-paste
    still has no access, select Zee, click **−**, drag Zee back into the
    list and enable it again.
-2. **Test** — Choose a microphone. Use **Option + Space** or click
-   **Record shortcut** to set your own. Hold the shortcut, speak, then
-   release it. Check the transcript and try again if needed.
-3. **Done** — Save your choices and start Zee in the menu bar.
+2. **Microphone & Shortcut** — Choose the microphone you want to use.
+   Keep **Option + Space** or click **Record shortcut** to set your own.
+3. **Test** — Hold the shortcut, speak, then release it. Check the
+   transcript and select **Yes, that’s right** or **Try again**.
+
+<p align="center">
+  <a href="docs/images/setup-input.png"><img src="docs/images/setup-input.png" width="600" alt="Microphone and Shortcut in Setup with MacBook Pro Microphone and Option + Space selected"></a>
+</p>
+
+On **You’re all set!**, click **Done** to save your choices and start
+dictating. If you close Setup early, choose **Resume Setup…** in the
+menu bar. Zee keeps your choices and checks permissions again. You still
+need to complete the test.
 
 On macOS Tahoe, the pane is [**Accessibility**](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac).
 On macOS 27, look for **Device Control and Data Access**. Starting with
@@ -135,9 +144,15 @@ add a key in **Settings → API keys** and select the provider under
 Choose **Check for Updates…** in the menu bar. When **New version available**
 appears, select **Download**. Zee downloads and verifies the full DMG while
 you keep dictating. Select **Run in Background** to hide the window. The
-menu shows progress and lets you reopen the window.
+menu shows progress and lets you reopen the window. **Cancel** pauses the
+download. Choose **Resume Update…** to continue it.
 
 When the update is ready, choose **Install and Restart** or **Later**.
+Zee keeps the verified download across restarts. Choose **Check for Newer**
+to look for a newer version before you install. If the new download fails
+or you cancel it, you can still install the saved version offline.
+If you need disk space, choose **Discard…** to remove only the unfinished
+newer download.
 Zee finishes the current dictation before restarting. It copies only new
 or changed bundled models and keeps your settings and optional downloads.
 In-app updates need no Terminal commands. If all permissions are still

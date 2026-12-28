@@ -9,3 +9,5 @@ func updateCopyLastTitle(string) {}
 func updateStatusItem(string)    {}
 
 func SetUpdateTitle(string) {}
+
+func WaitForSetup() bool { return false }

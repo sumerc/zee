@@ -202,3 +202,12 @@ func TestMissing(t *testing.T) {
 		t.Error("an unknown local model reported as downloadable")
 	}
 }
+
+func TestShutdownRejectsLateLocalLoad(t *testing.T) {
+	defer func() { localMu.Lock(); stopped = false; localMu.Unlock() }()
+	m, _ := localmodel.ByID(localmodel.IDGemma4E2B)
+	Shutdown()
+	if _, err := loadLocal(m); err == nil || !strings.Contains(err.Error(), "shutting down") {
+		t.Fatalf("unexpected load after shutdown: %v", err)
+	}
+}

@@ -48,6 +48,7 @@ func fatal(msg string, args ...any) {
 	s := fmt.Sprintf(msg, args...)
 	fmt.Fprintln(os.Stderr, s)
 	alert.Error(s)
+	shutdownModels()
 	os.Exit(1)
 }
 
@@ -171,8 +172,16 @@ func requestStop() {
 
 var shutdownOnce sync.Once
 
+// A normal return and os.Exit both run Metal's process destructors. Release
+// the models first, including one still warming up or being switched out.
+func shutdownModels() {
+	transcriber.Shutdown()
+	posttranscribe.Shutdown()
+}
+
 func gracefulShutdown() {
 	shutdownOnce.Do(func() {
+		shutdownModels()
 		transcriptionsMu.Lock()
 		n := transcriptionCount
 		transcriptionsMu.Unlock()
@@ -212,6 +221,7 @@ func runUpdate() int {
 }
 
 func run() {
+	tray.OnTerminate(shutdownModels)
 	if setupTest == "yes" {
 		if len(os.Args) == 2 && os.Args[1] == "--update-preview" {
 			previewUpdate()
@@ -312,13 +322,18 @@ func run() {
 	// A Finder launch has no flags. CLI commands keep their own setup and
 	// headless behavior, including install.sh and integration tests.
 	if config.IsAppBundle() && len(os.Args) == 1 {
-		ready, err := firstRun(false)
-		if err != nil {
-			log.Errorf("setup failed: %v", err)
-			fatal("Zee could not start setup.\n\n%v", err)
-		}
-		if !ready {
-			return
+		for session := new(setup.Window); ; session = session.Reopen() {
+			ready, err := firstRun(false, session)
+			if err != nil {
+				log.Errorf("setup failed: %v", err)
+				fatal("Zee could not start setup.\n\n%v", err)
+			}
+			if ready {
+				break
+			}
+			if !tray.WaitForSetup() {
+				return
+			}
 		}
 	}
 	// Load persistent settings, merge with CLI flags
@@ -416,6 +431,7 @@ func run() {
 			fatal("%v", initErr)
 		}
 	}
+	defer shutdownModels()
 	streamEnabled = modelSupportsStream(activeTranscriber)
 	// Applied even when empty, for the same reason the flag merge above keeps an
 	// empty value: "" is Auto-detect, a real choice. Skipping it would leave the
@@ -431,6 +447,7 @@ func run() {
 		args := flag.Args()
 		if len(args) == 0 {
 			fmt.Fprintln(os.Stderr, "Usage: zee -test <wav-file>")
+			shutdownModels()
 			os.Exit(1)
 		}
 		runTestMode(args[0])
@@ -551,10 +568,10 @@ func run() {
 			activeFormat = *formatFlag
 		}
 		langs := activeTranscriber.SupportedLanguages()
+
 		configMu.Unlock()
 
-		// Only Parakeet has a provider-level Close (frees the gguf); cloud
-		// providers don't implement it and are skipped.
+		// Release outgoing local models when switching providers.
 		if c, ok := outgoing.(interface{ Close() }); ok {
 			ct := time.Now()
 			c.Close()
@@ -588,6 +605,7 @@ func run() {
 	tray.OnSettings(openSettings)
 	tray.SetHotkeyLabel(cfg.Hotkey.OrDefault().Display())
 
+	updates.restore(version)
 	tray.OnCheckUpdate(openUpdate)
 	trayQuit := tray.Init()
 

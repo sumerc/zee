@@ -32,6 +32,7 @@ func runTestMode(wavPath string) {
 	fakeCtx, err := audio.NewFakeContext(wavPath, streamEnabled)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error loading WAV: %v\n", err)
+		shutdownModels()
 		os.Exit(1)
 	}
 
@@ -40,6 +41,7 @@ func runTestMode(wavPath string) {
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error creating capture: %v\n", err)
+		shutdownModels()
 		os.Exit(1)
 	}
 	defer capture.Close()
@@ -63,8 +65,7 @@ func runTestMode(wavPath string) {
 			case "WAIT_AUDIO_DONE":
 				<-fakeCapture.AudioDone()
 			case "QUIT":
-				log.SessionEnd(transcriptionCount)
-				os.Exit(0)
+				gracefulShutdown()
 			default:
 				if strings.HasPrefix(cmd, "SLEEP ") {
 					if ms, err := strconv.Atoi(cmd[6:]); err == nil {
@@ -73,7 +74,7 @@ func runTestMode(wavPath string) {
 				}
 			}
 		}
-		os.Exit(0)
+		gracefulShutdown()
 	}()
 
 	// Event loop -- same pattern as run()

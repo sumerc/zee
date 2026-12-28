@@ -8,6 +8,7 @@
 <style>
 [hidden] { display:none !important }
 header { height:32px; align-items:center; justify-content:flex-end; padding:0 16px; font-size:11px; color:var(--muted) }
+header button.linkbtn { --wails-draggable: no-drag; font-size:12px; padding:5px 0; margin-left:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 main { padding:0 20px 4px; display:flex; gap:15px; align-items:center }
 .mark { width:56px; flex:none; position:relative }
 img { display:block; width:100% }
@@ -30,7 +31,12 @@ footer { height:50px; padding:6px 18px 16px; display:flex; justify-content:flex-
 </style>
 </head>
 <body>
-<header id="header"></header>
+<header>
+  <span id="preview"></span>
+  <button id="discard" class="linkbtn" hidden>Discard…</button>
+  <button id="restage" class="linkbtn" hidden></button>
+  <button id="newer" class="linkbtn" hidden>Check for Newer</button>
+</header>
 <main>
   <div class="mark" id="mark"><img src="/icon.png" alt=""></div>
   <div class="summary">
@@ -48,28 +54,41 @@ footer { height:50px; padding:6px 18px 16px; display:flex; justify-content:flex-
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-let timer, pending = false, op = "", refreshAgain = false;
+let timer, pending = "", queued = "", op = "", secondary = "";
 const mb = bytes => Math.round(bytes / 1e6) + " MB";
-function render(s) {
+function render(s, confirming = false) {
   const target = s.Version.replace(/^v/, "");
   const versions = "Zee " + s.Current + " → " + target;
-  const phase = s.Phase;
+  const phase = confirming ? "discard" : s.Phase;
+  const replacement = (s.Replacement || "").replace(/^v/, "");
   const [title, body, button, next, later] = {
     checking:["Checking for updates…", "", "Hide", "hide"],
     current:["Zee is up to date", "Zee " + s.Current, "Done", "hide"],
     offer:["New version available", versions, "Download", "download", true],
-    downloading:["Downloading Zee " + target, "", "Run in Background", "hide"],
+    downloading:["Downloading Zee " + target, "", "Run in Background", "hide", true],
+    paused:["Download paused", versions, "Resume", "download", true],
     verifying:["Verifying update…", "", "Run in Background", "hide"],
-    ready:["Ready to install", versions, "Install and Restart", "install", true],
+    discard:["Discard Zee " + replacement + "?", "This removes the newer download. Zee " + target + " stays available offline.", "Discard", "discard-replacement", true],
+    ready:s.Newer
+      ? ["New version available", "Zee " + s.Newer.replace(/^v/, "") + " can replace the saved download.", "Download", "replace", true]
+      : ["Ready to install", [versions, s.Note].filter(Boolean).join(" · "), "Install and Restart", "install", true],
     installing:["Restarting Zee…", ""],
     failed:["Update failed", s.Error, "Try Again", "retry", true],
     done:["Preview complete", "Your copy of Zee is unchanged.", "Done", "done"]
   }[phase];
-  $("header").textContent = s.Preview ? "Update preview" : "";
+  $("preview").textContent = s.Preview ? "Update preview" : "";
+  $("newer").hidden = phase !== "ready" || s.Preview || !!s.Newer;
+  $("discard").hidden = $("newer").hidden || !replacement;
+  $("discard").textContent = s.CanRetry ? "Discard…" : "Discard " + replacement + "…";
+  $("discard").onclick = () => { if (!pending) render(s, true); };
+  $("restage").hidden = $("discard").hidden || !s.CanRetry;
+  $("restage").textContent = "Retry " + replacement;
   $("mark").classList.toggle("ready", ["ready","current","done"].includes(phase));
   $("title").textContent = title;
   $("body").textContent = body;
   $("later").hidden = !later;
+  secondary = confirming ? "status" : phase === "downloading" ? "cancel" : next === "replace" ? "keep" : "hide";
+  $("later").textContent = confirming || secondary === "cancel" ? "Cancel" : secondary === "keep" ? "Keep " + target : "Later";
   $("action").hidden = !button;
   $("action").textContent = button || "";
   op = next;
@@ -89,8 +108,12 @@ function render(s) {
 }
 async function request(action) {
   if (!action) return;
-  if (pending) { if (action === "status") refreshAgain = true; return; }
-  pending = true;
+  if (pending) {
+    // Give a click priority over a redundant poll. Never replay a double click.
+    if ((!queued || queued === "status") && (pending === "status" || action === "status")) queued = action;
+    return;
+  }
+  pending = action;
   clearTimeout(timer);
   try {
     const res = await fetch("/api/update/" + action, {method:"POST"});
@@ -100,12 +123,21 @@ async function request(action) {
     $("title").textContent = "Couldn’t reach Zee";
     $("body").textContent = err.message;
   } finally {
-    pending = false;
-    if (refreshAgain) { refreshAgain = false; request("status"); }
+    pending = "";
+    const followUp = queued;
+    queued = "";
+    if (followUp) await request(followUp);
   }
 }
-$("later").onclick = () => request("hide");
-$("action").onclick = () => request(op);
+$("restage").onclick = () => request("retry-staging");
+$("newer").onclick = () => request("check-newer");
+// After confirmation these buttons become Later and Install and Restart.
+function clickOnce(event, action) {
+  if (event?.detail > 1) return;
+  return request(action);
+}
+$("later").onclick = event => clickOnce(event, secondary);
+$("action").onclick = event => clickOnce(event, op);
 window.refreshUpdate = () => request("status");
 window.refreshUpdate();
 </script>

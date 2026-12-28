@@ -2,13 +2,16 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"zee/alert"
@@ -25,9 +28,23 @@ type updater struct {
 	state    settings.UpdateState
 	prepared *update.Prepared
 	window   *json.Encoder
+	cancel   context.CancelFunc
 }
 
 var updates updater
+
+func (u *updater) restore(current string) {
+	rel, ready := update.Pending(current)
+	if rel.Version == "" {
+		return
+	}
+	u.state = settings.UpdateState{Current: strings.TrimPrefix(current, "v"), Version: rel.Version}
+	if ready {
+		u.phase("ready")
+	} else {
+		u.phase("paused")
+	}
+}
 
 func openUpdate() { go updates.open() }
 
@@ -51,31 +68,96 @@ func previewUpdate() {
 func (u *updater) open() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	switch u.state.Phase {
-	case "", "current", "failed":
+	// An offer can stay in the menu for weeks after Later. Refresh it
+	// when reopened, without disturbing a verified offline installation.
+	if !u.state.Preview && (u.state.Phase == "" || u.state.Phase == "current" || u.state.Phase == "offer") {
 		u.state = settings.UpdateState{Current: strings.TrimPrefix(version, "v")}
 		u.phase("checking")
-		go u.check()
-	default:
-		u.show()
+		go u.check(true)
+		return
+	}
+	u.show()
+}
+
+func (u *updater) check(show bool) {
+	rel, err := update.CheckLatest(version)
+	u.mu.Lock()
+	u.checked(rel, err, !show)
+	phase := u.state.Phase
+	u.mu.Unlock()
+	if show {
+		u.notifyWhenIdle(phase)
 	}
 }
 
-func (u *updater) check() {
-	rel, err := update.CheckLatest(version)
-	u.mu.Lock()
+func (u *updater) checked(rel *update.Release, err error, resume bool) {
+	if resume && !u.state.Preview && err == nil && (rel == nil || rel.Version != u.state.Version) {
+		update.DropPartial(u.state.Version)
+	}
 	switch {
 	case err != nil:
 		u.fail(err)
 	case rel == nil:
+		u.state.Version = ""
 		u.phase("current")
+	case resume && rel.Version == u.state.Version:
+		u.startDownload("download")
 	default:
 		u.state.Version = rel.Version
 		u.phase("offer")
 	}
-	phase := u.state.Phase
-	u.mu.Unlock()
-	u.notifyWhenIdle(phase, false)
+}
+
+// Check against the downloaded version. The user can still install the
+// verified copy offline until they explicitly choose a new download.
+func (u *updater) checkNewer(downloaded string) {
+	rel, err := update.CheckLatest(downloaded)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.checkedNewer(rel, err)
+}
+
+func (u *updater) checkedNewer(rel *update.Release, err error) {
+	u.state.Newer, u.state.Note = "", ""
+	switch {
+	case err != nil:
+		log.Warnf("check for newer update: %v", err)
+		u.state.Note = "Couldn’t check for updates."
+	case rel == nil:
+		u.state.Note = "No newer version available."
+	default:
+		u.state.Newer = rel.Version
+	}
+	u.phase("ready")
+}
+
+// Recheck the tag before resuming a partial file. If a release was
+// withdrawn, offer its successor and wait for explicit consent.
+func (u *updater) resume() {
+	if u.restoreSaved("") {
+		return
+	}
+	if u.state.Preview || (u.state.Version != "" && update.Downloaded(u.state.Version)) {
+		u.startDownload("download")
+		return
+	}
+	u.phase("checking")
+	go u.check(false)
+}
+
+// A failed replacement must not hide the older, usable installer. On a
+// retry, also allow returning to the same installer after a swap failure.
+func (u *updater) restoreSaved(note string) bool {
+	if u.state.Preview {
+		return false
+	}
+	rel, ready := update.Pending(version)
+	if !ready || (note != "" && rel.Version == u.state.Version) {
+		return false
+	}
+	u.state = settings.UpdateState{Current: u.state.Current, Version: rel.Version, Note: note}
+	u.phase("ready")
+	return true
 }
 
 // Called with mu held, including while writing a complete message to the pipe.
@@ -147,6 +229,9 @@ func (u *updater) start(cmd *exec.Cmd) error {
 func (u *updater) phase(phase string) {
 	u.state.Phase = phase
 	if !u.state.Preview {
+		if phase == "ready" {
+			u.state.Replacement, u.state.CanRetry = update.Replacement(u.state.Version)
+		}
 		log.Info("update: " + phase + " " + u.state.Version)
 	}
 	tray.SetUpdateTitle(updateLabel(u.state))
@@ -163,6 +248,10 @@ func updateLabel(s settings.UpdateState) string {
 			return fmt.Sprintf("Downloading Update · %d%%", 100*s.Received/s.Total)
 		}
 		return "Downloading Update…"
+	case "paused":
+		return "Resume Update…"
+	case "failed":
+		return "Update Failed · Try Again…"
 	case "verifying":
 		return "Verifying Update…"
 	case "ready":
@@ -184,21 +273,67 @@ func (u *updater) fail(err error) {
 
 func (u *updater) action(op string) {
 	switch op {
+	case "check-newer":
+		if u.state.Phase == "ready" && !u.state.Preview {
+			u.phase("checking")
+			go u.checkNewer(u.state.Version)
+		}
+	case "keep":
+		if u.state.Phase == "ready" {
+			u.state.Newer, u.state.Note = "", ""
+		}
+	case "discard-replacement":
+		if u.state.Phase != "ready" || u.state.Preview || u.state.Newer != "" || u.state.Replacement == "" {
+			return
+		}
+		if err := update.DiscardReplacement(u.state.Version, u.state.Replacement); err != nil {
+			log.Errorf("discard replacement: %v", err)
+			u.state.Note = "Couldn’t remove the newer download."
+		} else {
+			u.state.Note = "Newer download removed."
+		}
+		u.phase("ready")
+	case "replace", "retry-staging":
+		target := u.state.Newer
+		if op == "retry-staging" {
+			if !u.state.CanRetry || u.state.Newer != "" {
+				return
+			}
+			target = u.state.Replacement
+		}
+		if u.state.Phase == "ready" && target != "" {
+			if u.prepared != nil {
+				u.prepared.Close()
+				u.prepared = nil
+			}
+			u.state.Version = target
+			u.startDownload(op)
+		}
 	case "retry":
 		if u.state.Phase != "failed" {
 			return
 		}
-		u.state = settings.UpdateState{Current: u.state.Current}
-		u.phase("checking")
-		go u.check()
+		u.state.Error = ""
+		u.resume()
 	case "download":
-		if u.state.Phase != "offer" {
-			return
+		switch u.state.Phase {
+		case "offer":
+			u.startDownload(op)
+		case "paused":
+			u.resume()
 		}
-		u.phase("downloading")
-		go u.download(u.state.Version, u.state.Preview)
+	case "cancel":
+		if u.state.Phase == "downloading" && u.cancel != nil {
+			u.cancel()
+		}
 	case "install":
 		if u.state.Phase != "ready" {
+			return
+		}
+		if u.prepared == nil && !u.state.Preview {
+			// Restored after Later or an installation failure. Revalidate
+			// and stage the saved DMG outside the recording loop.
+			u.startDownload(op)
 			return
 		}
 		u.phase("installing")
@@ -208,7 +343,6 @@ func (u *updater) action(op string) {
 				u.mu.Lock()
 				defer u.mu.Unlock()
 				u.phase("done")
-				u.show()
 			}()
 			return
 		}
@@ -233,46 +367,94 @@ func (u *updater) progress(n, total int64) {
 	tray.SetUpdateTitle(updateLabel(u.state))
 }
 
-func (u *updater) download(tag string, preview bool) {
+// Only explicit offline actions forbid network fallback. A Download click
+// can replace a file that disappeared since the window last refreshed.
+func (u *updater) startDownload(op string) {
+	u.state.Newer, u.state.Note = "", ""
+	install := op == "install"
+	cachedOnly := install || op == "retry-staging"
+	u.state.Replacement, u.state.CanRetry = "", false
+	ctx, cancel := context.WithCancel(context.Background())
+	u.cancel = cancel
+	u.state.Received, u.state.Total = 0, 0
+	if cachedOnly {
+		u.phase("verifying")
+	} else {
+		u.phase("downloading")
+	}
+	go u.download(ctx, cancel, u.state.Version, u.state.Preview, install, cachedOnly)
+}
+
+func (u *updater) download(ctx context.Context, cancel context.CancelFunc, tag string, preview, install, cachedOnly bool) {
+	defer cancel()
 	var p *update.Prepared
 	var err error
 	if preview {
-		// Same presentation and actions, no network, bundle or TCC changes.
-		for i := int64(1); i <= 100; i++ {
+		for i := int64(1); i <= 100 && ctx.Err() == nil; i++ {
 			time.Sleep(135 * time.Millisecond)
 			u.progress(i*8200000, 820000000)
 		}
-		u.progress(0, 0)
-		time.Sleep(1400 * time.Millisecond)
+		if ctx.Err() == nil {
+			u.progress(0, 0)
+			time.Sleep(1400 * time.Millisecond)
+		}
+	} else if cachedOnly {
+		p, err = update.Restage(ctx, update.Release{Version: tag})
 	} else {
-		p, err = update.Prepare(update.Release{Version: tag}, u.progress)
+		p, err = update.Prepare(ctx, update.Release{Version: tag}, u.progress)
 	}
+	// The visible window polls status. A hidden window must never be
+	// shown or focused by completion, cancellation or failure.
 	u.mu.Lock()
-	if err != nil {
-		u.fail(err)
-	} else {
+	defer u.mu.Unlock()
+	u.cancel = nil
+	switch {
+	case ctx.Err() != nil:
+		if p != nil {
+			p.Close()
+		}
+		if !u.restoreSaved("Newer download paused.") {
+			u.phase("paused")
+		}
+	case err != nil:
+		u.downloadFailed(err)
+	default:
 		u.prepared = p
 		u.phase("ready")
+		if install {
+			u.action("install")
+		}
 	}
-	phase := u.state.Phase
-	u.mu.Unlock()
-	u.notifyWhenIdle(phase, preview)
 }
 
-func (u *updater) notifyWhenIdle(phase string, preview bool) {
-	// Bringing a hidden window forward during dictation could change the
-	// paste target. Notify between sessions.
-	notify := func() {
+func (u *updater) downloadFailed(err error) {
+	if errors.Is(err, syscall.ENOSPC) {
+		log.Errorf("update: %v", err)
+		// Even the older installer can need room for a fresh copy.
+		// Keep Discard available if the user tried that installer first.
+		if u.restoreSaved("") {
+			u.state.Note = "Not enough disk space."
+			return
+		}
+		u.fail(errors.New("Not enough disk space. Free up space and try again."))
+		return
+	}
+	if u.restoreSaved("Newer update failed. Your download is still available.") {
+		log.Errorf("replacement update: %v", err)
+	} else {
+		u.fail(err)
+	}
+}
+
+// Only the user's initial Check for Updates opens a window. Wait until
+// dictation and paste have finished before taking focus.
+func (u *updater) notifyWhenIdle(phase string) {
+	settingsEdits <- func() {
 		u.mu.Lock()
 		defer u.mu.Unlock()
 		if u.state.Phase == phase {
 			u.show()
 		}
-	}
-	if preview {
-		notify()
-	} else {
-		settingsEdits <- notify
 	}
 }
 
@@ -290,5 +472,4 @@ func (u *updater) install() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.fail(err)
-	u.show()
 }

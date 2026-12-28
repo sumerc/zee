@@ -20,6 +20,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -143,6 +144,24 @@ func begin(cmd string) (code int, done bool) {
 	return 0, false
 }
 
+// PendingPath holds the GUI draft or an empty mandatory-test marker.
+func PendingPath() string { return filepath.Join(config.Dir(), "setup-test-pending") }
+
+// Ctrl+C can end the CLI between any two steps. Invalidate the GUI draft
+// before saving the first choice, keeping the mandatory-test marker.
+func saveCLIChoice(change func(*config.Settings)) {
+	info, err := os.Stat(PendingPath())
+	if err == nil && info.Size() > 0 {
+		err = config.WritePrivate(PendingPath(), nil)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		fmt.Fprintln(os.Stderr, "Cannot clear unfinished Setup choices:", err)
+		transcriber.Shutdown()
+		os.Exit(1)
+	}
+	config.Update(change)
+}
+
 // Run executes the wizard and returns a process exit code (0 = mic granted,
 // the one hard requirement; 1 otherwise).
 func Run() int {
@@ -160,6 +179,11 @@ func Run() int {
 	stepAutoPaste(&r)
 	stepProviders(&r)
 	code := summary(r)
+	if code == 0 && r.micTested {
+		if err := os.Remove(PendingPath()); err != nil && !os.IsNotExist(err) {
+			fmt.Println("Could not clear unfinished Setup choices:", err)
+		}
+	}
 
 	if launchInstalledApp() {
 		fmt.Println("\n" + bold("Zee is running in your menu bar — enjoy!"))
@@ -297,7 +321,7 @@ func chooseDevice() {
 		name = devices[idx-1].Name
 	}
 	if name != cur {
-		config.Update(func(s *config.Settings) { s.Device = name })
+		saveCLIChoice(func(s *config.Settings) { s.Device = name })
 	}
 	if name == "" {
 		name = "system default"
@@ -519,7 +543,7 @@ func stepHotkey(r *results) {
 		combo = c
 	}
 	r.combo = combo
-	config.Update(func(s *config.Settings) {
+	saveCLIChoice(func(s *config.Settings) {
 		s.Hotkey = combo
 	})
 	if r.comboFired {
@@ -592,18 +616,18 @@ func stepAutoPaste(r *results) {
 	if !r.autoPaste {
 		r.axGranted = permissions.HasAccessibility()
 		fmt.Println("  Enable it later any time in Settings… → General → Auto-paste.")
-		config.Update(func(s *config.Settings) { s.AutoPaste = false })
+		saveCLIChoice(func(s *config.Settings) { s.AutoPaste = false })
 		return
 	}
 	if ensureAccessibility("auto-paste") {
 		r.axGranted = true
 		fmt.Println("  " + tick() + " auto-paste enabled")
-		config.Update(func(s *config.Settings) { s.AutoPaste = true })
+		saveCLIChoice(func(s *config.Settings) { s.AutoPaste = true })
 		return
 	}
 	fmt.Println("  Auto-paste disabled; grant Accessibility and re-enable it in Settings… → General.")
 	r.autoPaste = false
-	config.Update(func(s *config.Settings) { s.AutoPaste = false })
+	saveCLIChoice(func(s *config.Settings) { s.AutoPaste = false })
 }
 
 // ensureAccessibility prompts for the Accessibility permission, opens the

@@ -477,6 +477,8 @@ func JoinLine(argv []string) string {
 // and the paths. The window can only request the next step.
 type UpdateState struct {
 	Current, Version, Phase, Error string
+	Newer, Note, Replacement       string
+	CanRetry                       bool
 	Received, Total                int64
 	Preview                        bool
 }

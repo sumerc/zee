@@ -16,8 +16,8 @@ import (
 	"zee/transcriber"
 )
 
-// Action is one request from the first-run window. Choices stay in the window
-// until Done. Setup only uses local models.
+// Action is one request from the first-run window. Only Done commits the
+// choices to settings. Setup only uses local models.
 type Action struct {
 	Op         string
 	Device     string
@@ -27,6 +27,7 @@ type Action struct {
 }
 
 type Progress struct {
+	Draft                        *Action `json:",omitempty"`
 	Mic                          string
 	Accessibility                bool
 	ShortcutTested, Verified     bool
@@ -49,6 +50,12 @@ type Window struct {
 	watchAX  bool
 	local    transcriber.Transcriber
 	workers  sync.WaitGroup
+}
+
+// Reopen starts a fresh session after Close. The event preflight can stay
+// stale for the lifetime of the app, even after the helper has exited.
+func (w *Window) Reopen() *Window {
+	return &Window{watchAX: w.watchAX}
 }
 
 // Close releases the session's models only after capture and warmup finish.
@@ -159,10 +166,14 @@ func (w *Window) start(a Action) error {
 		}
 	case "accessibility":
 		permissions.OpenAccessibilitySettings()
+	case "shortcut":
+		hk, err := registerShortcut(a)
+		if err != nil {
+			return err
+		}
+		hk.Unregister()
 	case "record", "arm", "check", "finish":
-		if a.Op == "arm" || a.Op == "record" {
-			w.tested = nil
-		} else if !w.passed(a) {
+		if (a.Op == "check" || a.Op == "finish") && !w.passed(a) {
 			return errors.New("Record a test and confirm the transcript first.")
 		}
 		p, err := setupWhisper()
@@ -179,11 +190,13 @@ func (w *Window) start(a Action) error {
 			w.begin(a, nil)
 			return nil
 		}
-		hk := hotkey.New(a.Hotkey.OrDefault())
-		if err := hk.Register(); err != nil {
-			return fmt.Errorf("This shortcut is unavailable. Choose another one (%v).", err)
+		hk, err := registerShortcut(a)
+		if err != nil {
+			return err
 		}
 		if a.Op == "arm" {
+			// A rejected binding leaves the last successful test confirmable.
+			w.tested = nil
 			w.listen(a, hk)
 			return nil
 		}
@@ -204,8 +217,15 @@ func (w *Window) start(a Action) error {
 	return nil
 }
 
-// Keep only the choices that passed. Navigation clears the displayed
-// transcript, and a new recording invalidates the previous result.
+func registerShortcut(a Action) (hotkey.Hotkey, error) {
+	hk := hotkey.New(a.Hotkey.OrDefault())
+	if err := hk.Register(); err != nil {
+		return nil, fmt.Errorf("This shortcut is unavailable. Choose another one (%v).", err)
+	}
+	return hk, nil
+}
+
+// Keep only the choices that passed. A new recording invalidates the result.
 func (w *Window) passed(a Action) bool {
 	t := w.tested
 	return t != nil && t.Device == a.Device && t.Hotkey.OrDefault().Equal(a.Hotkey.OrDefault()) && t.AutoPaste == a.AutoPaste
@@ -236,6 +256,7 @@ func saveChoices(a Action, p transcriber.ProviderInfo, existing bool) error {
 }
 
 func (w *Window) begin(a Action, hk hotkey.Hotkey) {
+	w.tested = nil
 	cancel, stop := make(chan struct{}), make(chan struct{})
 	w.cancel, w.stop = cancel, stop
 	w.progress.Phase = "starting"

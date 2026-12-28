@@ -2,7 +2,12 @@
 
 package tray
 
+// void zeeWatchReopen(int enabled);
+import "C"
+
 import (
+	"sync"
+
 	"github.com/energye/systray"
 	"golang.design/x/hotkey/mainthread"
 )
@@ -14,15 +19,64 @@ var (
 	mCopy   *systray.MenuItem
 )
 
+// The setup helper can exit before the engine starts. Keep a single status
+// item across repeated closes and replace its menu once dictation is ready.
+var resumeItem *systray.MenuItem
+var resume = make(chan struct{})
+
+//export zeeResumeSetup
+func zeeResumeSetup() {
+	select {
+	case resume <- struct{}{}:
+	default:
+	}
+}
+
+func WaitForSetup() bool {
+	if resumeItem == nil {
+		startTray(func() {
+			systray.SetTemplateIcon(icon, icon)
+			systray.AddMenuItem("Zee · Setup incomplete", "").Disable()
+			resumeItem = systray.AddMenuItem("Resume Setup…", "")
+			resumeItem.Click(zeeResumeSetup)
+			systray.AddSeparator()
+			systray.AddMenuItem("Quit Zee", "").Click(Quit)
+			systray.CreateMenu()
+		})
+	} else {
+		resumeItem.Enable()
+	}
+	mainthread.Call(func() { C.zeeWatchReopen(1) })
+	defer mainthread.Call(func() { C.zeeWatchReopen(0) })
+	select {
+	case <-quitCh:
+		return false
+	case <-resume:
+		resumeItem.Disable()
+		return true
+	}
+}
+
 func Init() <-chan struct{} {
-	start, _ := systray.RunWithExternalLoop(onReady, onExit)
+	if resumeItem != nil {
+		systray.ResetMenu()
+		onReady()
+	} else {
+		startTray(onReady)
+	}
+	return quitCh
+}
+
+func startTray(ready func()) {
+	built := make(chan struct{})
+	start, _ := systray.RunWithExternalLoop(func() { ready(); close(built) }, onExit)
 	done := make(chan struct{})
 	mainthread.Call(func() {
 		start()
 		close(done)
 	})
 	<-done
-	return quitCh
+	<-built
 }
 
 func updateRecordItem(rec bool) {
@@ -36,14 +90,17 @@ func updateTooltip(msg string) {
 }
 
 func SetUpdateTitle(title string) {
-	trayMu.Lock()
-	defer trayMu.Unlock()
+	// AppKit waits for the main thread. Its Record callback needs trayMu,
+	// so serialize title updates independently of recording state.
+	updateMu.Lock()
+	defer updateMu.Unlock()
 	updateTitle = title
 	if mUpdate != nil {
 		mUpdate.SetTitle(title)
 	}
 }
 
+var updateMu sync.Mutex
 var updateTitle = "Check for Updates…"
 
 func onReady() {
@@ -60,10 +117,10 @@ func onReady() {
 	} else {
 		mStatus.SetTitle("Zee · Update Preview")
 	}
-	trayMu.Lock()
+	updateMu.Lock()
 	mUpdate = systray.AddMenuItem(updateTitle, "Software update")
 	mUpdate.Click(checkUpdateCb)
-	trayMu.Unlock()
+	updateMu.Unlock()
 
 	systray.AddSeparator()
 	mQuit := systray.AddMenuItem("Quit", "Quit zee")
@@ -134,5 +191,8 @@ func updateStatusItem(text string) {
 }
 
 func onExit() {
-	closeOnce.Do(func() { close(quitCh) })
+	if terminateFn != nil {
+		terminateFn()
+	}
+	Quit()
 }

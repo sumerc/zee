@@ -47,6 +47,9 @@ func checkLatest(currentVersion, url string) (*Release, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&rel); err != nil {
 		return nil, err
 	}
+	if !releaseTag.MatchString(rel.TagName) {
+		return nil, fmt.Errorf("invalid release tag %q", rel.TagName)
+	}
 
 	r := &Release{Version: rel.TagName, URL: ReleaseURL(rel.TagName)}
 	if !r.NewerThan(currentVersion) {

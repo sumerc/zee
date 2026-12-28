@@ -18,8 +18,9 @@ type Model struct {
 }
 
 var (
-	quitCh    = make(chan struct{})
-	closeOnce sync.Once
+	terminateFn func()
+	quitCh      = make(chan struct{})
+	closeOnce   sync.Once
 
 	copyLastFn func()
 	recordFn   func()
@@ -47,6 +48,10 @@ var (
 
 var languages []transcriber.Language // set via SetLanguages
 
+// OnTerminate registers synchronous cleanup before the native app exits.
+// Set it before starting the tray, including the temporary Setup menu.
+func OnTerminate(fn func()) { terminateFn = fn }
+
 func OnCopyLast(fn func())        { copyLastFn = fn }
 func OnRecord(start, stop func()) { recordFn = start; stopFn = stop }
 
@@ -70,6 +75,9 @@ func SetError(msg string) {
 		updateTooltip("zee – push to talk")
 	}()
 }
+
+// Done also signals Quit from the temporary menu during Setup.
+func Done() <-chan struct{} { return quitCh }
 
 func Quit() {
 	closeOnce.Do(func() { close(quitCh) })

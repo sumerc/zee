@@ -3,16 +3,20 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"zee/audio"
@@ -24,7 +28,9 @@ import (
 	"zee/permissions"
 	"zee/posttranscribe"
 	"zee/settings"
+	"zee/setup"
 	"zee/transcriber"
+	"zee/update"
 )
 
 // TestRecordSessionsBlocksDuringInference verifies the guard's missing half:
@@ -789,7 +795,7 @@ func TestFirstRunCloseWithoutSaving(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	ready, err := serveSetup(strings.NewReader("diagnostic\n"+`{"id":7,"setup":{"Op":"finish","Provider":"whisper","Model":"missing"}}`+"\n"), &out, config.Get(), false)
+	ready, err := serveSetup(strings.NewReader("diagnostic\n"+`{"id":7,"setup":{"Op":"finish","Provider":"whisper","Model":"missing"}}`+"\n"), &out, config.Get(), &setup.Window{})
 	if err != nil || ready {
 		t.Fatalf("closed setup: ready=%v err=%v", ready, err)
 	}
@@ -809,7 +815,7 @@ func TestOnlyDisposableSetupCanDismissPreview(t *testing.T) {
 	for _, build := range []string{"", "yes"} {
 		setupTest = build
 		var out bytes.Buffer
-		ready, err := serveSetup(strings.NewReader(`{"id":8,"setup":{"Op":"dismiss"}}`+"\n"), &out, config.Settings{}, false)
+		ready, err := serveSetup(strings.NewReader(`{"id":8,"setup":{"Op":"dismiss"}}`+"\n"), &out, config.Settings{}, &setup.Window{})
 		if err != nil || ready {
 			t.Fatalf("preview started the tray or failed: %v", err)
 		}
@@ -829,7 +835,7 @@ func TestFirstRunExistingInstall(t *testing.T) {
 	if err := config.Save(config.Settings{Provider: "groq", Language: "tr"}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := firstRun(false); err != nil || !ok || config.Get().Language != "tr" {
+	if ok, err := firstRun(false, &setup.Window{}); err != nil || !ok || config.Get().Language != "tr" {
 		t.Fatalf("should bypass setup: ok=%v err=%v", ok, err)
 	}
 }
@@ -883,7 +889,7 @@ func TestUpdateNotificationWaitsForIdleAndIgnoresStaleResults(t *testing.T) {
 	var out bytes.Buffer
 	u := updater{window: json.NewEncoder(&out)}
 	u.state.Phase = "offer"
-	go u.notifyWhenIdle("offer", false)
+	go u.notifyWhenIdle("offer")
 	take := func() func() {
 		t.Helper()
 		select {
@@ -903,11 +909,271 @@ func TestUpdateNotificationWaitsForIdleAndIgnoresStaleResults(t *testing.T) {
 	if out.Len() != 0 {
 		t.Fatal("showed an obsolete offer after download started")
 	}
-	u.state.Phase = "ready"
-	go u.notifyWhenIdle("ready", false)
+	u.state.Phase = "offer"
+	go u.notifyWhenIdle("offer")
 	take()()
 	var reply settings.Reply
 	if err := json.NewDecoder(&out).Decode(&reply); err != nil || !reply.Show {
-		t.Fatalf("expected ready notification: %v", err)
+		t.Fatalf("expected requested offer: %v", err)
+	}
+}
+
+func TestDraftSurvivesRepairWithoutChangingSettings(t *testing.T) {
+	config.SetDir(t.TempDir())
+	defer config.SetDir("")
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	s := config.Get()
+	s.Language = "tr"
+	s.Device = "Original"
+	if err := config.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	a := setup.Action{Op: "arm", Device: "USB", Hotkey: hotkey.Combo{Mods: []string{"ctrl"}, Key: 12, Label: "⌃Q"}}
+	if err := saveDraft(a); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := resumeSetup(setup.PendingPath(), true); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	var out bytes.Buffer
+	done, err := serveSetup(strings.NewReader(`{"id":2,"setup":{"Op":"load"}}`+"\n"), &out, config.Get(), &setup.Window{Existing: true})
+	if done || err != nil {
+		t.Fatal(done, err)
+	}
+	var r settings.Reply
+	dec := json.NewDecoder(&out)
+	if dec.Decode(&r) != nil || dec.Decode(&r) != nil || r.Setup == nil {
+		t.Fatal("missing setup draft")
+	}
+	d := r.Setup.Draft
+	if d == nil || d.Device != a.Device || !d.Hotkey.Equal(a.Hotkey) || d.AutoPaste || r.Setup.Verified || r.Setup.Text != "" {
+		t.Fatalf("unexpected draft %+v", r.Setup)
+	}
+	if err := config.Load(); err != nil || config.Get().Device != "Original" || config.Get().Language != "tr" {
+		t.Fatal("draft changed real settings")
+	}
+}
+
+func TestCancelUpdateKeepsWindowHidden(t *testing.T) {
+	var out bytes.Buffer
+	ctx, cancel := context.WithCancel(t.Context())
+	u := updater{window: json.NewEncoder(&out), cancel: cancel, state: settings.UpdateState{Phase: "downloading", Preview: true}}
+	u.action("cancel")
+	if ctx.Err() == nil {
+		t.Fatal("cancel did not reach the download")
+	}
+	u.download(ctx, cancel, "v1.0.0", true, false, false)
+	if u.state.Phase != "paused" || out.Len() != 0 {
+		t.Fatalf("phase=%s window=%q", u.state.Phase, out.String())
+	}
+}
+
+func TestResumeChecksReleaseBeforeDownloading(t *testing.T) {
+	u := updater{state: settings.UpdateState{Phase: "checking", Version: "v0.6.1", Preview: true}}
+	u.checked(nil, errors.New("offline"), true)
+	if u.state.Phase != "failed" || u.state.Version != "v0.6.1" {
+		t.Fatal("lost paused version while offline")
+	}
+	u.checked(&update.Release{Version: "v0.6.2"}, nil, true)
+	if u.state.Phase != "offer" || u.state.Version != "v0.6.2" || u.cancel != nil {
+		t.Fatal("must ask before downloading a different version")
+	}
+}
+
+type setupReplyWriter struct {
+	accept int
+	err    error
+}
+
+func (w *setupReplyWriter) Write(p []byte) (int, error) {
+	if w.accept == 0 {
+		return 0, w.err
+	}
+	w.accept--
+	return len(p), nil
+}
+
+func TestSetupHelperClosesDuringReply(t *testing.T) {
+	for _, err := range []error{fmt.Errorf("write: %w", syscall.EPIPE), io.ErrClosedPipe, io.ErrShortWrite} {
+		for _, n := range []int{0, 1} {
+			w := &setupReplyWriter{n, err}
+			done, got := serveSetup(strings.NewReader(`{"id":1,"setup":{"Op":"status"}}`), w, config.Settings{}, &setup.Window{})
+			if done || (err == io.ErrShortWrite && got != err) || (err != io.ErrShortWrite && got != nil) {
+				t.Fatalf("after %d replies, %v: done=%t err=%v", n, err, done, got)
+			}
+		}
+	}
+}
+
+func TestResumeRetiresOnlySupersededPartialDownloads(t *testing.T) {
+	defer config.SetDir("")
+	for _, tc := range []struct {
+		name           string
+		next           *update.Release
+		err            error
+		complete, keep bool
+	}{
+		{"withdrawn", nil, nil, false, false},
+		{"superseded", &update.Release{Version: "v0.6.2"}, nil, false, false},
+		{"offline", nil, errors.New("offline"), false, true},
+		{"verified", nil, nil, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			config.SetDir(dir)
+			dir = filepath.Join(dir, "updates")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			data := fmt.Sprintf(`{"Version":"v0.6.1","Complete":%t,"Ready":%t}`, tc.complete, tc.complete)
+			if err := os.WriteFile(filepath.Join(dir, "pending.json"), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "update.dmg"), []byte("data"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			u := updater{state: settings.UpdateState{Phase: "checking", Version: "v0.6.1"}}
+			u.checked(tc.next, tc.err, true)
+			var restarted updater
+			restarted.restore("v0.6.0")
+			if (restarted.state.Version != "") != tc.keep {
+				t.Fatalf("restored %+v", restarted.state)
+			}
+			for _, name := range []string{"pending.json", "update.dmg"} {
+				_, err := os.Stat(filepath.Join(dir, name))
+				if tc.keep && err != nil || !tc.keep && !os.IsNotExist(err) {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckNewerKeepsReadyUpdateUntilConsent(t *testing.T) {
+	u := updater{state: settings.UpdateState{Phase: "checking", Version: "v0.6.1"}}
+	saved := new(update.Prepared)
+	u.prepared = saved
+	for _, err := range []error{errors.New("offline"), nil} {
+		u.checkedNewer(nil, err)
+		if u.state.Phase != "ready" || u.state.Note == "" || u.state.Version != "v0.6.1" || u.prepared != saved {
+			t.Fatalf("lost verified download: %+v", u.state)
+		}
+	}
+	u.checkedNewer(&update.Release{Version: "v0.6.2"}, nil)
+	if u.state.Newer != "v0.6.2" || u.state.Version != "v0.6.1" || u.prepared != saved || u.cancel != nil {
+		t.Fatalf("changed download before consent: %+v", u.state)
+	}
+	u.action("keep")
+	u.action("replace") // late click
+	if u.state.Newer != "" || u.prepared != saved || u.state.Phase != "ready" {
+		t.Fatal("Keep lost the download")
+	}
+}
+
+func TestUpdateCheckResultSurvivesHide(t *testing.T) {
+	for _, rel := range []*update.Release{nil, {Version: "v0.6.2"}} {
+		var out bytes.Buffer
+		u := updater{state: settings.UpdateState{Phase: "checking", Version: "v0.6.1"}, window: json.NewEncoder(&out)}
+		u.checkedNewer(rel, nil)
+		before := u.state
+		u.open()
+		if u.state != before || out.Len() == 0 {
+			t.Fatalf("reopening a hidden check lost %+v: %+v", before, u.state)
+		}
+	}
+}
+
+func TestDownloadDoesNotTrustStaleOfflineRetry(t *testing.T) {
+	config.SetDir(t.TempDir())
+	defer config.SetDir("")
+	for _, tc := range []struct{ action, phase, newer, want string }{
+		{"download", "offer", "", "downloading"},
+		{"replace", "ready", "v0.6.2", "downloading"},
+		{"retry-staging", "ready", "", "verifying"},
+		{"install", "ready", "", "verifying"},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			u := updater{state: settings.UpdateState{
+				Phase: tc.phase, Version: "v0.6.1", Newer: tc.newer,
+				Replacement: "v0.6.2", CanRetry: true,
+			}}
+			if tc.action == "download" {
+				u.state.Version = u.state.Replacement
+			}
+			u.mu.Lock()
+			defer u.mu.Unlock()
+			u.action(tc.action)
+			if u.cancel == nil {
+				t.Fatalf("%s did not start", tc.action)
+			}
+			u.cancel()
+			if u.state.Phase != tc.want {
+				t.Fatalf("%s started in %s, want %s", tc.action, u.state.Phase, tc.want)
+			}
+		})
+	}
+}
+
+func TestReplacementFailureOffersSavedVersionWithoutRestart(t *testing.T) {
+	root := t.TempDir()
+	config.SetDir(root)
+	defer config.SetDir("")
+	oldVersion := version
+	defer func() { version = oldVersion }()
+	version = "v0.6.0"
+	dir := filepath.Join(root, "updates")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pending.json"), []byte(`{"Version":"v0.6.1","Complete":true,"Ready":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "update.dmg"), []byte("saved"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	replacement := filepath.Join(dir, "replacement")
+	if err := os.MkdirAll(replacement, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(replacement, "pending.json"), []byte(`{"Version":"v0.6.2","Complete":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(replacement, "update.dmg"), []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var restarted updater
+	restarted.restore(version)
+	if restarted.state.Replacement != "v0.6.2" || !restarted.state.CanRetry || restarted.state.Version != "v0.6.1" {
+		t.Fatalf("missing offline retry after restart: %+v", restarted.state)
+	}
+	for _, phase := range []string{"failed", "paused", "downloading"} {
+		u := updater{state: settings.UpdateState{Current: "0.6.0", Phase: phase, Version: "v0.6.2"}}
+		switch phase {
+		case "failed":
+			u.action("retry")
+		case "paused":
+			u.action("download")
+		case "downloading":
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			u.download(ctx, cancel, "v0.6.2", true, false, false)
+		}
+		if u.state.Phase != "ready" || u.state.Version != "v0.6.1" || u.state.Replacement != "v0.6.2" || !u.state.CanRetry || u.cancel != nil {
+			t.Fatalf("after %s, offline installer unavailable: %+v", phase, u.state)
+		}
+	}
+	for _, attempted := range []string{"v0.6.2", "v0.6.1"} {
+		restarted.state.Version = attempted
+		restarted.downloadFailed(fmt.Errorf("stage update: %w", syscall.ENOSPC))
+		s := restarted.state
+		if s.Phase != "ready" || s.Version != "v0.6.1" || s.Replacement != "v0.6.2" || !strings.Contains(s.Note, "disk space") {
+			t.Fatalf("disk error for %s hid recovery: %+v", attempted, s)
+		}
+	}
+	restarted.action("discard-replacement")
+	if restarted.state.Replacement != "" || restarted.state.CanRetry || update.Downloaded("v0.6.2") || !update.Downloaded("v0.6.1") {
+		t.Fatalf("wrong installer discarded: %+v", restarted.state)
 	}
 }

@@ -161,3 +161,26 @@ func TestLocalSessionStartsBeforeLoad(t *testing.T) {
 		t.Fatal("Close did not return after the load finished")
 	}
 }
+
+func TestShutdownPreventsLateSessionReload(t *testing.T) {
+	m := fakeLocalModel(t)
+	opens := 0
+	p := newLocalProvider(m.Engine, m.ID, "en", false, func(localmodel.Model) (localEngine, error) {
+		opens++
+		return countEngine{}, nil
+	}, parakeetLanguages)
+	if _, err := p.readyEngine(); err != nil {
+		t.Fatal(err)
+	}
+	session, err := p.NewSession(t.Context(), SessionConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Feed(make([]byte, 3200))
+	defer func() { residentMu.Lock(); stopping = false; residentMu.Unlock() }()
+	Shutdown()
+	p.warm(p.warmGen)
+	if _, err := session.Close(); err == nil || opens != 1 || p.engine != nil {
+		t.Fatalf("model reopened during exit: opens=%d err=%v", opens, err)
+	}
+}
