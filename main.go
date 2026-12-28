@@ -524,8 +524,7 @@ func run() {
 	var trayModels []tray.Model
 	modelIndex := map[string]transcriber.ModelInfo{}
 	for _, p := range transcriber.Providers() {
-		// Both local engines render under one "Local" heading in the tray —
-		// users pick a role ("English, fastest"), not an engine.
+		// Both local engines share the "Local" prefix in the tray.
 		group := p.Label
 		if p.Local {
 			group = "Local"

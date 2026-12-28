@@ -136,18 +136,16 @@ type state struct {
 	Pinned map[string]string `json:"pinned"`
 }
 
-// localText names the on-device models by model first, then what they are
-// for; the tray's labels lead with the use.
-var localText = map[string][2]string{
-	localmodel.ID110mEN:    {"Parakeet 110M", "English · fastest"},
-	localmodel.IDV3Multi:   {"Parakeet v3", "Multilingual · 25 languages"},
-	localmodel.IDWhisperQ5: {"Whisper", "Multilingual · 99 languages"},
+var localNotes = map[string]string{
+	localmodel.ID110mEN:    "English · fastest",
+	localmodel.IDV3Multi:   "Multilingual · 25 languages",
+	localmodel.IDWhisperQ5: "Multilingual · 99 languages",
 }
 
 // modelText is a model's name and a short note on it for the Model list.
 func modelText(m transcriber.ModelInfo) (name, detail string) {
-	if t, ok := localText[m.ID]; ok {
-		return t[0], t[1]
+	if note, ok := localNotes[m.ID]; ok {
+		return m.Label, note
 	}
 	name = strings.TrimSuffix(m.Label, " (stream)")
 	var notes []string

@@ -98,13 +98,8 @@ func (m Model) HumanSize() string {
 	return fmt.Sprintf("%d MB", m.SizeBytes>>20)
 }
 
-// models is ordered fastest-first, which is also the tray's display order.
-// Labels are role-based (what the model is *for*), not model names — users
-// pick "English, fastest" or "Multilingual", not a parakeet variant; the model
-// name rides along in parentheses for the few who know it. Three models, three
-// roles: Parakeet 110m is the instant English default, Parakeet v3 the fast
-// multilingual option (25 languages, opt-in download), Whisper the coverage
-// engine (~99 languages, and English when accuracy beats latency).
+// The tray and Settings share short model names. Settings adds details
+// about speed and language coverage beside each speech model.
 //
 // Quantization is deliberately absent from labels: v3 is q4_k (identical WER
 // to f32 on the parity clip, see parakeet.cpp docs/quantization.md), Whisper
@@ -112,7 +107,7 @@ func (m Model) HumanSize() string {
 var models = []Model{
 	{
 		ID:        ID110mEN,
-		Label:     "English — fastest (Parakeet 110M)",
+		Label:     "Parakeet 110M",
 		Engine:    EngineParakeet,
 		Filename:  "tdt_ctc-110m-f16.gguf",
 		SHA256:    "7f9a6376edde6a74592ace48b2ebdc27a1ac972d0be9dfcc29e668d99381faf1",
@@ -122,7 +117,7 @@ var models = []Model{
 	},
 	{
 		ID:           IDV3Multi,
-		Label:        "Multilingual — fast (Parakeet v3, 25 languages)",
+		Label:        "Parakeet v3",
 		Engine:       EngineParakeet,
 		Filename:     "tdt-0.6b-v3-q4_k.gguf",
 		SHA256:       "993d73feb4206dadda865ab25bd64b50c48dc4d013c3bf6126a721f28b1d5ee8",
@@ -132,7 +127,7 @@ var models = []Model{
 	},
 	{
 		ID:           IDWhisperQ5,
-		Label:        "Multilingual — most languages (Whisper, 99)",
+		Label:        "Whisper",
 		Engine:       EngineWhisper,
 		Filename:     "ggml-large-v3-turbo-q5_0.bin",
 		SHA256:       "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",

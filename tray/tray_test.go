@@ -4,8 +4,30 @@ import (
 	"testing"
 	"time"
 
+	"zee/localmodel"
 	"zee/transcriber"
 )
+
+func TestLocalModelStatus(t *testing.T) {
+	oldModels, oldLang, oldVersion := models, langCode, appVersion
+	defer func() { models, langCode, appVersion = oldModels, oldLang, oldVersion }()
+	appVersion = "1.0"
+	for _, tc := range []struct{ id, lang, want string }{
+		{localmodel.ID110mEN, "en", "𝘻𝘦𝘦 — Local · Parakeet 110M · en · 1.0"},
+		{localmodel.IDV3Multi, "tr", "𝘻𝘦𝘦 — Local · Parakeet v3 · tr · 1.0"},
+		{localmodel.IDWhisperQ5, "", "𝘻𝘦𝘦 — Local · Whisper · Auto · 1.0"},
+	} {
+		m, ok := localmodel.ByID(tc.id)
+		if !ok {
+			t.Fatalf("missing model %s", tc.id)
+		}
+		SetModels([]Model{{Group: "Local", Label: m.Label, Active: true}})
+		langCode = tc.lang
+		if got := statusText(); got != tc.want {
+			t.Errorf("status = %q, want %q", got, tc.want)
+		}
+	}
+}
 
 func TestUpdateProgressDoesNotNeedRecordingLock(t *testing.T) {
 	// A native Record click can be waiting on this lock while AppKit
