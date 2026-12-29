@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/github/go-mod/go-version/sumerc/zee?logo=go&logoColor=white&color=00ADD8" alt="Go version">
   <img src="https://img.shields.io/badge/platform-macOS-lightgrey?logo=apple" alt="macOS">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License"></a>
+  <a href="https://freepalestine.dev"><img src="https://freepalestine.dev/badge?t=d&u=0&r=1" alt="From the river to the sea, Palestine will be free"></a>
 </p>
 
 <p align="center">
@@ -150,7 +151,3 @@ valid and setup is complete, Zee returns to the menu bar.
 ## About
 
 Started as a vibe-coding project but turned into a standalone app I use daily for all my speech-to-text. Built with AI, ❤️, and care — the kind of polish you get when you actually use the thing you're building.
-
-<p align="center">
-  <a href="https://freepalestine.dev"><img src="https://freepalestine.dev/badge?t=d&u=0&r=1" alt="From the river to the sea, Palestine will be free"></a>
-</p>
