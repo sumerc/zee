@@ -350,6 +350,11 @@ func run() {
 	}
 
 	// A missing local model must never cause automatic cloud selection.
+	// Standalone users may have relied on the old local default without
+	// saving a provider. Keep that choice for this run until Q4 is present.
+	if cfg.Provider == "" && transcriber.LocalSupported() && localmodel.NeedsDefaultUpgrade() {
+		cfg.Provider, cfg.Model = localmodel.EngineParakeet, localmodel.ID110mEN
+	}
 	// A local provider can wait for Settings to supply its weights.
 	if cfg.Provider != "" {
 		p, ok := providerByName(cfg.Provider)

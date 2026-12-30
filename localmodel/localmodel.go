@@ -194,6 +194,13 @@ func ByID(id string) (Model, bool) {
 // Default returns the model loaded at startup (110m English).
 func Default() Model { m, _ := ByID(ID110mEN); return m }
 
+// NeedsDefaultUpgrade identifies a standalone 0.6.0 installation whose
+// automatic local default disappeared when the model filename changed.
+// The app bundle already installs the replacement in SyncBundle.
+func NeedsDefaultUpgrade() bool {
+	return !Present(Default()) && Present(Model{Filename: "tdt_ctc-110m-f16.gguf", SizeBytes: 267452544})
+}
+
 // Dir is the writable directory for model downloads, in priority order:
 //   - $ZEE_MODELS_DIR override (set by `make download-models` and the tests);
 //   - dev builds: the versioned folder next to the binary,

@@ -664,7 +664,6 @@ func TestLocalModelDiagnostics(t *testing.T) {
 
 func TestMissingLocalModelCannotUseCloud(t *testing.T) {
 	t.Setenv("ZEE_FAKE_TEXT", "wrong provider")
-	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
 	t.Setenv("ZEE_LOG_PATH", t.TempDir())
 	for _, tc := range []struct {
 		provider, model string
@@ -672,11 +671,25 @@ func TestMissingLocalModelCannotUseCloud(t *testing.T) {
 		want            string
 	}{
 		{"parakeet", localmodel.ID110mEN, nil, "parakeet-110m-en is unavailable"},
+		{"", "", nil, "parakeet-110m-en is unavailable"},
 		{"deepgram", "nova-3", []string{"-model", "tinyasr"}, "tinyasr is unavailable"},
 		{"deepgram", "nova-3", []string{"-model", "tinyasr", "-provider", "deepgram"}, "requires provider"},
 	} {
 		dir := t.TempDir()
 		t.Setenv("ZEE_CONFIG_DIR", dir)
+		models := t.TempDir()
+		t.Setenv("ZEE_MODELS_DIR", models)
+		if tc.provider == "" {
+			// A standalone 0.6.0 user could run the local default without
+			// ever saving a provider. Simulate the old file with a sparse stub.
+			legacy := filepath.Join(models, "tdt_ctc-110m-f16.gguf")
+			if err := os.WriteFile(legacy, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(legacy, 267452544); err != nil {
+				t.Fatal(err)
+			}
+		}
 		cfg, _ := json.Marshal(map[string]string{"provider": tc.provider, "model": tc.model})
 		if err := os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0600); err != nil {
 			t.Fatal(err)
