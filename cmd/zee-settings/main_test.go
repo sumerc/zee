@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"zee/config"
 	"zee/hotkey"
@@ -446,4 +447,105 @@ func TestUpdateWindowAPI(t *testing.T) {
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Phase != "ready" || got.Version != "v1.2.3" {
 		t.Fatalf("update status %d %s", rec.Code, rec.Body)
 	}
+}
+
+func TestTinyASRPicker(t *testing.T) {
+	if m, ok := localmodel.ByID(localmodel.IDTinyASR); !ok || !localmodel.Present(m) {
+		if os.Getenv("ZEE_REQUIRE_TINYASR") == "1" {
+			t.Fatal("required TinyASR download unavailable")
+		}
+		t.Skip("requires TinyASR assets")
+	}
+	fakeZee(t, config.Settings{Provider: "parakeet", Model: "parakeet-110m-en", Language: "en"}, nil, nil)
+	st := current()
+	if len(st.Providers) == 0 || st.Providers[0].Models[0].ID != "parakeet-110m-en" {
+		t.Fatal("Parakeet must lead the list")
+	}
+	found := 0
+	for _, p := range st.Providers {
+		if p.Name != "tinyasr" {
+			continue
+		}
+		found++
+		if p.Group != "Local" || len(p.Models) != 1 {
+			t.Fatalf("TinyASR provider %+v", p)
+		}
+		m := p.Models[0]
+		if m.ID != "tinyasr" || m.Size != "" || len(m.Languages) != 3 || m.Languages[0].Code != "" || m.Languages[1].Code != "en" || m.Languages[2].Code != "tr" {
+			t.Fatalf("TinyASR model %+v", m)
+		}
+	}
+	if found != 1 {
+		t.Fatalf("expected one local TinyASR entry, got %d", found)
+	}
+	for _, step := range []struct{ edit, lang string }{
+		{`{"provider":"tinyasr","model":"tinyasr"}`, ""},
+		{`{"language":"tr"}`, "tr"},
+		{`{"provider":"parakeet","model":"parakeet-110m-en"}`, "en"},
+		{`{"provider":"tinyasr","model":"tinyasr"}`, "tr"},
+		{`{"language":""}`, ""},
+	} {
+		code, body := post(t, step.edit)
+		var shown state
+		if err := json.Unmarshal([]byte(body), &shown); code != 200 || err != nil || shown.Language != step.lang {
+			t.Fatalf("%s: %d language %q, %v", step.edit, code, shown.Language, err)
+		}
+	}
+}
+
+// An explicit opt-in runs the Settings download against the pinned release.
+// The normal test suite never fetches weights.
+func TestTinyASRDownload(t *testing.T) {
+	if os.Getenv("ZEE_FETCH_TINYASR") != "1" || os.Getenv("ZEE_MODELS_DIR") == "" {
+		t.Skip("set ZEE_FETCH_TINYASR and a test model directory")
+	}
+	m, ok := localmodel.ByID(localmodel.IDTinyASR)
+	if !ok {
+		t.Fatal("TinyASR not compiled in")
+	}
+	fakeZee(t, config.Settings{Provider: "parakeet", Model: localmodel.ID110mEN}, nil, nil)
+	w := httptest.NewRecorder()
+	api().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/download", strings.NewReader(`{"id":"tinyasr"}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("download: %d", w.Code)
+	}
+	// Observe only the job started by the endpoint. Calling Download here
+	// could start a second transfer and hide a broken UI handler.
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		status, running := localmodel.Downloads()[m.ID]
+		if !running {
+			break
+		}
+		if status.Err != nil {
+			t.Fatal(status.Err)
+		}
+		if time.Now().After(deadline) {
+			localmodel.Stop(m.ID)
+			t.Fatal("TinyASR download timed out")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !localmodel.Present(m) || current().Provider != "parakeet" {
+		t.Fatal("download failed or changed selection")
+	}
+}
+
+func TestTinyASRDownloadOffer(t *testing.T) {
+	m, ok := localmodel.ByID(localmodel.IDTinyASR)
+	if !ok {
+		t.Skip("requires TinyASR build")
+	}
+	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
+	fakeZee(t, config.Settings{Provider: "parakeet", Model: localmodel.ID110mEN}, nil, nil)
+	for _, p := range current().Providers {
+		if p.Name != m.Engine {
+			continue
+		}
+		if len(p.Models) != 1 || p.Models[0].Size != m.HumanSize() || p.Models[0].Partial != 0 {
+			t.Fatal("expected one full optional download")
+		}
+		return
+	}
+	t.Fatal("missing TinyASR download")
 }

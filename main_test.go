@@ -24,6 +24,7 @@ import (
 	"zee/encoder"
 	"zee/focus"
 	"zee/hotkey"
+	"zee/localmodel"
 	"zee/overlay"
 	"zee/permissions"
 	"zee/posttranscribe"
@@ -592,6 +593,23 @@ func (s *shortcutSpy) Register() error {
 	return nil
 }
 
+func TestBusyShortcutReplyKeepsRunningModel(t *testing.T) {
+	prev, pins := activeTranscriber, flagPins
+	activeTranscriber, flagPins = runningTinyASR{}, map[string]string{"provider": "tinyasr"}
+	defer func() { activeTranscriber, flagPins = prev, pins }()
+	defer isRecording.Store(isRecording.Swap(true))
+	var replies bytes.Buffer
+	request := strings.NewReader(`{"id":1,"shortcut_capture":true}`)
+	if err := serveSettings(request, &replies, windowSettings(config.Get()), nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(&replies)
+	var first, reply settings.Reply
+	if dec.Decode(&first) != nil || dec.Decode(&reply) != nil || reply.Err == "" || reply.Settings.Provider != "tinyasr" || reply.Settings.Model != "tinyasr" {
+		t.Fatal("busy shortcut reply lost the error or the running model")
+	}
+}
+
 func TestSettingsReleasesShortcutOnlyDuringCapture(t *testing.T) {
 	spy := &shortcutSpy{FakeHotkey: hotkey.NewFake()}
 	original := settingsHotkey
@@ -609,11 +627,22 @@ func TestSettingsReleasesShortcutOnlyDuringCapture(t *testing.T) {
 	requests := strings.NewReader(`{"id":1,"shortcut_capture":true}
 {"id":2,"shortcut_capture":false}
 {"id":3,"shortcut_capture":true}`)
-	err := serveSettings(requests, io.Discard, edits, nil, nil)
+	prev, pins := activeTranscriber, flagPins
+	activeTranscriber, flagPins = runningTinyASR{}, map[string]string{"provider": "tinyasr"}
+	defer func() { activeTranscriber, flagPins = prev, pins }()
+	var replies bytes.Buffer
+	err := serveSettings(requests, &replies, windowSettings(config.Get()), edits, nil, nil)
 	close(edits)
 	<-done
 	if err != nil || !slices.Equal(spy.events, []string{"pause", "restore", "pause", "restore"}) {
 		t.Fatalf("shortcut lifecycle %v, err %v", spy.events, err)
+	}
+	dec := json.NewDecoder(&replies)
+	for i := 0; i < 4; i++ {
+		var reply settings.Reply
+		if err := dec.Decode(&reply); err != nil || reply.Settings.Provider != "tinyasr" || reply.Settings.Model != "tinyasr" {
+			t.Fatalf("shortcut reply %d lost running model: %v", i, err)
+		}
 	}
 }
 
@@ -638,7 +667,7 @@ func TestSettingsEditsKeepWriteBacks(t *testing.T) {
 	reqR, reqW := io.Pipe()
 	repR, repW := io.Pipe()
 	defer reqW.Close()
-	go serveSettings(reqR, repW, edits, func(c settings.Change) (config.Settings, error) { return applyEdit(c, run) }, nil)
+	go serveSettings(reqR, repW, config.Get(), edits, func(c settings.Change) (config.Settings, error) { return applyEdit(c, run) }, nil)
 	dec := json.NewDecoder(repR)
 	read := func() settings.Reply {
 		var r settings.Reply
@@ -699,7 +728,7 @@ func TestSettingsTestOffLoop(t *testing.T) {
 	reqR, reqW := io.Pipe()
 	repR, repW := io.Pipe()
 	defer reqW.Close()
-	go serveSettings(reqR, repW, edits, func(c settings.Change) (config.Settings, error) { return applyEdit(c, func(*config.Settings) {}) }, test)
+	go serveSettings(reqR, repW, config.Get(), edits, func(c settings.Change) (config.Settings, error) { return applyEdit(c, func(*config.Settings) {}) }, test)
 	dec := json.NewDecoder(repR)
 	read := func() settings.Reply {
 		var r settings.Reply
@@ -782,7 +811,7 @@ func TestServeSettingsLineTooLong(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := `{"id":1,"change":{"profile":{"name":"x","prompt":"` + strings.Repeat("a", settingsLineMax) + `"}}}` + "\n"
-	err := serveSettings(strings.NewReader(line), io.Discard, nil, nil, nil)
+	err := serveSettings(strings.NewReader(line), io.Discard, config.Get(), nil, nil, nil)
 	if !errors.Is(err, bufio.ErrTooLong) {
 		t.Errorf("err = %v, want bufio.ErrTooLong", err)
 	}
@@ -1175,5 +1204,88 @@ func TestReplacementFailureOffersSavedVersionWithoutRestart(t *testing.T) {
 	restarted.action("discard-replacement")
 	if restarted.state.Replacement != "" || restarted.state.CanRetry || update.Downloaded("v0.6.2") || !update.Downloaded("v0.6.1") {
 		t.Fatalf("wrong installer discarded: %+v", restarted.state)
+	}
+}
+
+type runningTinyASR struct{ transcriber.Transcriber }
+
+func (runningTinyASR) Name() string     { return "tinyasr" }
+func (runningTinyASR) GetModel() string { return "tinyasr" }
+
+func TestTinyASRSettingsWithProviderOverride(t *testing.T) {
+	config.SetDir(t.TempDir())
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	prev, prevPins := activeTranscriber, flagPins
+	activeTranscriber = runningTinyASR{}
+	flagPins = map[string]string{}
+	defer func() { activeTranscriber, flagPins = prev, prevPins }()
+	pending := config.Settings{Provider: "groq", Model: "whisper-large-v3-turbo"}
+	if got := windowSettings(pending); got.Provider != pending.Provider || got.Model != pending.Model {
+		t.Fatal("missing-key prompt would be hidden")
+	}
+	if got := windowSettings(config.Settings{}); got.Provider != "tinyasr" || got.Model != "tinyasr" {
+		t.Fatal("automatic choice missing from window")
+	}
+	flagPins["provider"] = "tinyasr"
+	saved := config.Settings{Provider: "whisper", Model: "whisper-turbo-q5", Language: "fr"}
+	if err := config.Save(saved); err != nil {
+		t.Fatal(err)
+	}
+	view := windowSettings(config.Get())
+	if view.Provider != "tinyasr" || view.Model != "tinyasr" || view.LanguageFor(view.Provider) != "" {
+		t.Fatal("window must start on TinyASR Auto")
+	}
+	lang := "tr"
+	if _, err := applyEdit(settings.Change{Language: &lang}, func(saved *config.Settings) {
+		running := *saved
+		keepFlags(&running, flagPins)
+		if running.Model != "" || running.LanguageFor(running.Provider) != "tr" {
+			t.Fatal("provider override inherited the previous model or language")
+		}
+		keepFlags(&running, map[string]string{"language": "", "provider": "tinyasr", "model": "tinyasr"})
+		if running.LanguageFor(running.Provider) != "" || running.Model != "tinyasr" {
+			t.Fatal("explicit Auto or model pin ignored")
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := config.Get(); got.Provider != saved.Provider || got.Model != saved.Model || got.Language != "fr" || got.TinyASRLanguage != "tr" {
+		t.Fatal("language edit changed another provider or saved an override")
+	}
+}
+
+func TestRetiredModelSelection(t *testing.T) {
+	tests := []struct{ provider, model, want string }{
+		{"parakeet", "parakeet-v2-en-large", "parakeet-110m-en"},
+		{"whisper", "parakeet-v2-en-large", "parakeet-v2-en-large"},
+		{"tinyasr", "tinyasr-tr", "tinyasr"},
+	}
+	for _, tc := range tests {
+		if tc.provider == "tinyasr" {
+			if _, ok := localmodel.ByID("tinyasr"); !ok {
+				continue // unbundled build
+			}
+		}
+		s := config.Settings{Provider: tc.provider, Model: tc.model}
+		keepFlags(&s, nil)
+		if s.Model != tc.want {
+			t.Errorf("%s/%s resolved to %q, want %q", tc.provider, tc.model, s.Model, tc.want)
+		}
+	}
+}
+
+func TestSwitchToMissingLocalModel(t *testing.T) {
+	p := transcriber.ProviderInfo{Local: true, Status: func(string) transcriber.ModelStatus { return transcriber.ModelStatus{Downloadable: true} }}
+	if !canSwitchTo(p, "tinyasr") {
+		t.Fatal("would keep the previous provider for missing TinyASR")
+	}
+	p.Local = false
+	if canSwitchTo(p, "tinyasr") {
+		t.Fatal("allowed unavailable cloud provider")
 	}
 }

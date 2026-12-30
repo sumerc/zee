@@ -35,3 +35,4 @@ review-improve-whisper-auto-latency.md
 
 # Written by make *-lib (see pin_header in the Makefile)
 internal/*/pin_gen.h
+transcriber/pin_gen.h

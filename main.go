@@ -39,15 +39,17 @@ import (
 	"zee/shutdown"
 	"zee/transcriber"
 	"zee/tray"
-	"zee/update"
 )
 
 var version = "dev"
+var headless bool
 
 func fatal(msg string, args ...any) {
 	s := fmt.Sprintf(msg, args...)
 	fmt.Fprintln(os.Stderr, s)
-	alert.Error(s)
+	if !headless {
+		alert.Error(s)
+	}
 	shutdownModels()
 	os.Exit(1)
 }
@@ -194,32 +196,6 @@ func gracefulShutdown() {
 	})
 }
 
-// The CLI uses the same DMG and launches the same permission check.
-func runUpdate() int {
-	if version == "dev" {
-		fmt.Println("Dev build — cannot check for updates.")
-		return 0
-	}
-	fmt.Printf("zee %s — checking for updates...\n", version)
-	rel, err := update.CheckLatest(version)
-	if err != nil {
-		fmt.Printf("Error: %v\n", err)
-		return 1
-	}
-	if rel == nil {
-		fmt.Println("Already up to date.")
-		return 0
-	}
-	fmt.Printf("Updating %s → %s...\n", version, rel.Version)
-	_, err = update.Install(*rel)
-	if err != nil {
-		fmt.Printf("Error: %v\n", err)
-		return 1
-	}
-	fmt.Println("Update installed. Restarting Zee.")
-	return 0
-}
-
 func run() {
 	tray.OnTerminate(shutdownModels)
 	if setupTest == "yes" {
@@ -230,42 +206,35 @@ func run() {
 		runSetupTest()
 		return
 	}
-	if len(os.Args) == 1 || (os.Args[1] != "update" && os.Args[1] != "-version") {
-		if err := localmodel.SyncBundle(); err != nil {
-			fatal("Could not prepare offline speech models.\n\n%v", err)
-		}
-	}
-	// Bare subcommands, parsed before the flag set (like git/go verbs). The
-	// -setup flag below stays as an alias so install.sh and older docs keep
-	// working.
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "setup":
-			os.Exit(setup.Run())
-		case "doctor":
-			os.Exit(setup.Doctor())
-		case "update":
-			os.Exit(runUpdate())
-		}
-	}
-
 	benchmarkFile := flag.String("benchmark", "", "Run benchmark with WAV file instead of live recording")
 	benchmarkRuns := flag.Int("runs", 3, "Number of benchmark iterations")
-	autoPasteFlag := flag.Bool("autopaste", true, "Auto-paste to focused window after transcription")
-	setupFlag := flag.Bool("setup", false, "Run the interactive setup wizard (provider, key, device, permissions, hotkey) and exit")
-	deviceFlag := flag.String("device", "", "Use named microphone device")
+	flag.Bool("autopaste", true, "Auto-paste to focused window after transcription")
+	flag.String("device", "", "Use named microphone device")
 	formatFlag := flag.String("format", "mp3@16", "Audio format: mp3@16, mp3@64, or flac")
 	versionFlag := flag.Bool("version", false, "Print version and exit")
 	debugTranscribeFlag := flag.Bool("debug-transcribe", false, "Log transcriptions and save each clip's audio + transcript under <logdir>/recordings")
-	langFlag := flag.String("lang", "en", "Language code for transcription (e.g., en, es, fr). Empty = auto-detect")
+	flag.String("lang", "en", "Language code for transcription (e.g., en, es, fr). Empty = auto-detect")
 	logPathFlag := flag.String("logpath", "", "log directory path (default: OS-specific location, use ./ for current dir)")
 	testFlag := flag.Bool("test", false, "Test mode (headless, stdin-driven)")
 	hintsFlag := flag.String("hints", "", "Vocabulary hints for transcription (comma-separated)")
 	noHintsFlag := flag.Bool("no-hints", false, "Disable vocabulary hints entirely (ignore hints.txt)")
 	transcribeFlag := flag.String("transcribe", "", "Transcribe audio file(s) and exit; extra files may follow as positional args (one transcript printed per line)")
 	providerFlag := flag.String("provider", "", "Transcription provider (e.g. parakeet, groq); overrides saved config")
-	modelFlag := flag.String("model", "", "Model ID for the selected provider; overrides saved config")
+	flag.String("model", "", "Model ID for the selected provider; overrides saved config")
 	flag.Parse()
+	headless = *testFlag || *benchmarkFile != "" || *transcribeFlag != ""
+	// Only file transcription and the headless test harness take positional files.
+	if flag.NArg() != 0 && *transcribeFlag == "" && !*testFlag {
+		fmt.Fprintln(os.Stderr, "Unexpected argument. Open Zee for setup and updates, or use -help for command-line options.")
+		os.Exit(2)
+	}
+	if *versionFlag {
+		fmt.Printf("zee %s\n", version)
+		return
+	}
+	if err := localmodel.SyncBundle(); err != nil {
+		fatal("Could not prepare offline speech models.\n\n%v", err)
+	}
 
 	// Resolve log directory early
 	logPath, err := log.ResolveDir(*logPathFlag)
@@ -298,29 +267,21 @@ func run() {
 		panic("TEST CRASH: synthetic panic to verify crash logging")
 	}
 
-	if *versionFlag {
-		fmt.Printf("zee %s\n", version)
-		os.Exit(0)
-	}
-
 	// Cloud provider API keys come from credentials.json (via config.APIKey),
 	// never the environment. Wire the resolver before any provider is used —
-	// including the setup wizard below, which resolves a transcriber.
+	// including the microphone test in the setup window.
 	transcriber.SetKeySource(config.APIKey)
 
-	// The setup wizard is a self-contained mode: it configures provider/key,
-	// device, permissions and hotkey, then launches the app and exits. It does
-	// its own config load and (on macOS) re-execs as the bundle for TCC.
-	if *setupFlag {
-		os.Exit(setup.Run())
-	}
 	// The first-run and permission repair windows precede the tray. Keep
 	// their diagnostics even if the user closes the window without saving.
 	if err := log.Init(); err != nil {
-		alert.Warn("Diagnostic logging will not work.\n\n" + err.Error())
+		if headless {
+			fmt.Fprintln(os.Stderr, "Diagnostic logging is unavailable:", err)
+		} else {
+			alert.Warn("Diagnostic logging will not work.\n\n" + err.Error())
+		}
 	}
-	// A Finder launch has no flags. CLI commands keep their own setup and
-	// headless behavior, including install.sh and integration tests.
+	// A Finder launch has no flags. Headless tools skip the window.
 	if config.IsAppBundle() && len(os.Args) == 1 {
 		for session := new(setup.Window); ; session = session.Reopen() {
 			ready, err := firstRun(false, session)
@@ -340,19 +301,6 @@ func run() {
 	cfg := loadConfig()
 	flagSet := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { flagSet[f.Name] = true })
-	if !flagSet["lang"] {
-		// Apply the saved language even when empty — "" is Auto-detect, a real
-		// choice, not "unset". A never-configured config yields "en" via defaults.
-		*langFlag = cfg.Language
-	}
-	if !flagSet["device"] && cfg.Device != "" {
-		*deviceFlag = cfg.Device
-	}
-	if !flagSet["autopaste"] {
-		autoPaste = cfg.AutoPaste
-	} else {
-		autoPaste = *autoPasteFlag
-	}
 	// Settings a flag set stay as the flag set them for this run: the settings
 	// window shows them locked, and its changes keep them (applyCfg).
 	if *debugTranscribeFlag {
@@ -387,33 +335,48 @@ func run() {
 		fatal("Unknown format %q (use mp3@16, mp3@64, or flac)", *formatFlag)
 	}
 
-	// CLI -provider/-model override the saved provider/model (also lets the
-	// integration test pick a specific local model).
-	if flagSet["provider"] {
-		cfg.Provider = *providerFlag
+	if err := pinLocalModel(flagPins); err != nil {
+		fatal("%v", err)
 	}
-	if flagSet["model"] {
-		cfg.Model = *modelFlag
-	}
+	keepFlags(&cfg, flagPins)
+	autoPaste = cfg.AutoPaste
 
 	// Pre-spawn zee-settings hidden before loading any local model, while zee's
 	// RSS is still small: fork() later with Whisper + Gemma resident (~3 GB)
 	// stalls on page-table cloning, and keeping the window warm hidden makes
 	// every tray → Settings… click instant.
-	if !*testFlag && *benchmarkFile == "" && *transcribeFlag == "" {
+	if !headless {
 		startSettings(true)
 	}
 
-	// Restore saved provider/model or fall back to auto-detection
+	// A missing local model must never cause automatic cloud selection.
+	// Standalone users may have relied on the old local default without
+	// saving a provider. Keep that choice for this run until Q4 is present.
+	if cfg.Provider == "" && transcriber.LocalSupported() && localmodel.NeedsDefaultUpgrade() {
+		cfg.Provider, cfg.Model = localmodel.EngineParakeet, localmodel.ID110mEN
+	}
+	// A local provider can wait for Settings to supply its weights.
 	if cfg.Provider != "" {
-		if p, ok := providerByName(cfg.Provider); ok && (p.Available() || p.Status(cfg.Model).Ready) {
+		p, ok := providerByName(cfg.Provider)
+		if ok && p.Local {
+			id := cmp.Or(cfg.Model, p.DefaultModel)
+			if !p.Status(id).Ready {
+				missing := fmt.Sprintf("Download %s in Settings → Transcribe, or select another model.", p.Label)
+				if headless || flagSet["provider"] || flagSet["model"] {
+					fatal("%s is unavailable. %s", id, missing)
+				}
+				alert.Warn(missing)
+			}
+		}
+		if ok && (p.Local || p.Available()) {
 			activeTranscriber = p.New()
 			if cfg.Model != "" {
 				activeTranscriber.SetModel(cfg.Model)
 			}
 		}
-		// An explicit -provider that didn't resolve is a hard error (don't
-		// silently fall back to a different engine under the test's feet).
+		if activeTranscriber == nil && cfg.Provider == localmodel.EngineTinyASR {
+			fatal("TinyASR is unavailable in this build. Use the complete Zee app or run make app.")
+		}
 		if activeTranscriber == nil && flagSet["provider"] {
 			fatal("Provider %q is not available", *providerFlag)
 		}
@@ -422,13 +385,17 @@ func run() {
 		var initErr error
 		activeTranscriber, initErr = transcriber.New()
 		if initErr != nil {
-			// An unreadable credentials.json hides every cloud key, so the
-			// generic "run zee setup" would send the user to reconfigure keys
-			// that are already there. Name the actual problem.
 			if cerr := config.CredentialsError(); cerr != nil {
 				fatal("Credentials could not be read, so no provider is configured.\n\n%v\n\nFix %s and start Zee again.", cerr, config.CredentialsPath())
 			}
-			fatal("%v", initErr)
+			if headless || !transcriber.LocalSupported() {
+				fatal("%v", initErr)
+			}
+			// The standalone archive has no weights. Let users open Settings
+			// to download their first model or configure a provider.
+			p, _ := providerByName(localmodel.EngineParakeet)
+			activeTranscriber = p.New()
+			alert.Warn("Open Settings → Transcribe to download a local model or set up a cloud provider.")
 		}
 	}
 	defer shutdownModels()
@@ -438,7 +405,8 @@ func run() {
 	// provider's own default in place — "en" for whisper — so an explicit Auto
 	// (saved setting, or -lang "") would silently transcribe as English on any
 	// path the tray does not reach, -transcribe included.
-	activeTranscriber.SetLanguage(*langFlag)
+	lang := cfg.LanguageFor(activeTranscriber.Name())
+	activeTranscriber.SetLanguage(lang)
 
 	log.SetTranscribeEnabled(*debugTranscribeFlag || config.Get().SaveRecordings)
 	log.SessionStart(activeTranscriber.Name(), activeFormat, activeFormat)
@@ -482,10 +450,10 @@ func run() {
 	defer ctx.Close()
 
 	var selectedDevice *audio.DeviceInfo
-	if *deviceFlag != "" {
+	if cfg.Device != "" {
 		if devices, err := ctx.Devices(); err == nil {
 			for i := range devices {
-				if devices[i].Name == *deviceFlag {
+				if devices[i].Name == cfg.Device {
 					selectedDevice = &devices[i]
 					break
 				}
@@ -519,7 +487,7 @@ func run() {
 	// so a session started while the mic is unplugged still auto-switches to
 	// it the moment it's plugged in (capture starts on system default until
 	// then).
-	preferredDevice := *deviceFlag
+	preferredDevice := cfg.Device
 
 	var trayModels []tray.Model
 	modelIndex := map[string]transcriber.ModelInfo{}
@@ -586,7 +554,7 @@ func run() {
 	// The language the transcriber gets: the saved one, or the active model's
 	// fallback when it cannot offer it (not saved, so a capable model gets the
 	// saved one back).
-	tray.SetLanguage(*langFlag, func(code string) {
+	tray.SetLanguage(lang, func(code string) {
 		configMu.Lock()
 		activeTranscriber.SetLanguage(code)
 		configMu.Unlock()
@@ -695,6 +663,7 @@ func run() {
 	// settings a flag pinned run as the flag set them. It runs on the record
 	// loop, between record cycles, like every other engine op.
 	applyCfg := func(saved *config.Settings) {
+		canonicalModel(saved)
 		s := *saved
 		keepFlags(&s, flagPins)
 		configMu.Lock()
@@ -705,6 +674,9 @@ func run() {
 		// real switch, not a silent no-op. Models is a plain slice, so this is
 		// cheap (no model load).
 		reqProv, reqModel := s.Provider, s.Model
+		if reqProv == curProv && reqProv != saved.Provider && reqModel == "" {
+			reqModel = curModel // -provider without -model keeps the running default
+		}
 		if reqProv != "" && reqModel == "" {
 			if p, ok := providerByName(reqProv); ok && len(p.Models) > 0 {
 				reqModel = p.Models[0].ID
@@ -713,9 +685,9 @@ func run() {
 			}
 		}
 		if reqProv != "" && reqModel != "" && (reqProv != curProv || reqModel != curModel) {
-			// Only a ready model is applied — a change must not trigger a download.
-			// applySwitch (raw): the caller runs between record cycles.
-			if p, ok := providerByName(reqProv); ok && p.Status(reqModel).Ready {
+			// Switch away from a cloud engine even if a local file has
+			// disappeared. The local session checks the files before recording.
+			if p, ok := providerByName(reqProv); ok && canSwitchTo(p, reqModel) {
 				applySwitch(p, reqModel)
 				// Saved only when the default of the saved provider was
 				// resolved, so config.json names the model that runs.
@@ -727,7 +699,7 @@ func run() {
 			}
 		}
 
-		tray.SelectLanguage(s.Language)
+		tray.SelectLanguage(s.LanguageFor(activeTranscriber.Name()))
 		log.SetTranscribeEnabled(s.SaveRecordings) // -debug-transcribe pins it on
 
 		captureMu.Lock()
@@ -827,14 +799,35 @@ var editSettings func(settings.Change) (config.Settings, error)
 // used only between recording cycles.
 var settingsHotkey hotkey.Hotkey
 
+// windowSettings keeps a pending choice visible so the window can show
+// missing key and download prompts. Fill in only automatic or pinned choices.
+func windowSettings(s config.Settings) config.Settings {
+	configMu.Lock()
+	defer configMu.Unlock()
+	pinned := flagPins["provider"]
+	if activeTranscriber != nil && (s.Provider == "" || pinned != "" && pinned != s.Provider) {
+		s.Provider, s.Model = activeTranscriber.Name(), activeTranscriber.GetModel()
+	}
+	return s
+}
+
 // applyEdit applies change c to a copy of the settings, puts it into effect
 // with run, which corrects the copy where it could not, and saves the result
 // once. zee is the only writer of config.json, so what run corrects is what
 // the file and the window get.
 func applyEdit(c settings.Change, run func(*config.Settings)) (config.Settings, error) {
 	s := config.Get()
+	// A flag or automatic fallback can make the active engine differ from
+	// the saved provider. Route a language-only edit to the running engine.
+	provider := s.Provider
+	if c.Language != nil && c.Provider == nil {
+		s.Provider = windowSettings(s).Provider
+	}
 	if err := settings.Apply(&s, c); err != nil {
 		return config.Get(), err
+	}
+	if c.Provider == nil {
+		s.Provider = provider
 	}
 	run(&s)
 	return s, config.Save(s)
@@ -924,12 +917,15 @@ func startSettings(hidden bool) {
 		// change that serveSettings writes after it is never older than them.
 		lw.mu.Lock()
 		defer lw.mu.Unlock()
-		return json.NewEncoder(lw.w).Encode(settings.Reply{Settings: config.Get(), Show: true})
+		return json.NewEncoder(lw.w).Encode(settings.Reply{Settings: windowSettings(config.Get()), Show: true})
 	}
 	settingsWinMu.Unlock()
 
+	// Snapshot synchronously. During prewarm this runs before the engine
+	// starts. A replacement window sees the currently running engine.
+	initial := windowSettings(config.Get())
 	go func() {
-		if err := serveSettings(out, lw, settingsEdits, func(c settings.Change) (config.Settings, error) { return editSettings(c) }, testPost); err != nil {
+		if err := serveSettings(out, lw, initial, settingsEdits, func(c settings.Change) (config.Settings, error) { return editSettings(c) }, testPost); err != nil {
 			log.Errorf("settings window: stopped reading it: %v", err)
 			if shown.Load() {
 				alert.Warn("Settings closed: zee could not read a change from it (" + err.Error() + "). That change was not saved.")
@@ -973,7 +969,7 @@ const settingsLineMax = 1 << 20
 // (posttranscribe.Try keeps that generation short). Lines that are not
 // requests are other output, and skipped. It returns why it stopped reading
 // r: nil at EOF, else the read error (a line over settingsLineMax).
-func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(settings.Change) (config.Settings, error), test func(settings.Test) settings.TestResult) error {
+func serveSettings(r io.Reader, w io.Writer, initial config.Settings, edits chan<- func(), edit func(settings.Change) (config.Settings, error), test func(settings.Test) settings.TestResult) error {
 	var encMu sync.Mutex // a test answers from its own goroutine
 	enc := json.NewEncoder(w)
 	reply := func(rep settings.Reply) {
@@ -981,7 +977,7 @@ func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(sett
 		defer encMu.Unlock()
 		enc.Encode(rep)
 	}
-	reply(settings.Reply{Settings: config.Get()})
+	reply(settings.Reply{Settings: initial})
 	// The active global shortcut would intercept the same keys in the
 	// recorder. Restore it even if the window exits during capture.
 	paused := false
@@ -1009,13 +1005,13 @@ func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(sett
 			continue
 		}
 		if req.ShortcutCapture != nil && *req.ShortcutCapture && isRecording.Load() {
-			reply(settings.Reply{ID: req.ID, Settings: config.Get(), Err: "Finish dictation before recording a shortcut."})
+			reply(settings.Reply{ID: req.ID, Settings: windowSettings(config.Get()), Err: "Finish dictation before recording a shortcut."})
 			continue
 		}
 		done := make(chan settings.Reply, 1)
 		edits <- func() {
 			if capture := req.ShortcutCapture; capture != nil {
-				rep := settings.Reply{ID: req.ID, Settings: config.Get()}
+				rep := settings.Reply{ID: req.ID, Settings: windowSettings(config.Get())}
 				if *capture && !paused {
 					settingsHotkey.Unregister()
 					paused = true
@@ -1030,7 +1026,7 @@ func serveSettings(r io.Reader, w io.Writer, edits chan<- func(), edit func(sett
 				return
 			}
 			s, err := edit(req.Change)
-			rep := settings.Reply{ID: req.ID, Settings: s}
+			rep := settings.Reply{ID: req.ID, Settings: windowSettings(s)}
 			if err != nil {
 				log.Warnf("settings: %v", err)
 				rep.Err = err.Error()
@@ -1058,14 +1054,45 @@ func testPost(t settings.Test) settings.TestResult {
 // gets them as -pin name=value and shows them locked.
 var flagPins = map[string]string{}
 
+func canSwitchTo(p transcriber.ProviderInfo, id string) bool {
+	status := p.Status(id)
+	return status.Ready || (p.Local && status.Downloadable)
+}
+
+// A model-only flag naming a local pack also selects its provider. Never
+// forward that ID or the associated recording to a saved cloud provider.
+func pinLocalModel(pins map[string]string) error {
+	id := pins["model"]
+	m, ok := localmodel.ByID(id)
+	if id == localmodel.IDTinyASR || id == "tinyasr-tr" {
+		m.Engine = localmodel.EngineTinyASR // also guard untagged builds
+	} else if !ok || m.Engine == localmodel.EngineLlama {
+		return nil
+	}
+	if p, explicit := pins["provider"]; explicit && p != m.Engine {
+		return fmt.Errorf("model %q requires provider %q", id, m.Engine)
+	}
+	pins["provider"] = m.Engine
+	return nil
+}
+
+func canonicalModel(s *config.Settings) {
+	if m, ok := localmodel.ByID(s.Model); ok && m.Engine == s.Provider {
+		s.Model = m.ID
+	}
+}
+
 // keepFlags sets s, the settings zee runs, to the pinned values. Only the
 // running copy goes through it, never the settings saved, so a flag value
 // never reaches config.json.
 func keepFlags(s *config.Settings, pins map[string]string) {
+	if provider, pinned := pins["provider"]; pinned && provider != s.Provider {
+		s.Model = "" // the saved model belongs to another provider
+	}
 	for k, v := range pins {
 		switch k {
 		case "language":
-			s.Language = v
+			s.Language, s.TinyASRLanguage = v, v
 		case "device":
 			s.Device = v
 		case "auto_paste":
@@ -1078,6 +1105,7 @@ func keepFlags(s *config.Settings, pins map[string]string) {
 			s.Model = v
 		}
 	}
+	canonicalModel(s)
 }
 
 // settingsStderrMax bounds the zee-settings stderr that openSettings keeps.

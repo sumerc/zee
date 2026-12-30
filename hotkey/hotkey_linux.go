@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 )
 
 const (
@@ -27,8 +26,6 @@ var linuxMods = map[string][]uint16{
 	"option": {56, 100},  // L/R Alt
 	"cmd":    {125, 126}, // L/R Meta/Super
 }
-
-const keyEsc = 1
 
 // DefaultCombo is the built-in hotkey (Option/Alt+Space); 57 is KEY_SPACE.
 func DefaultCombo() Combo {
@@ -130,10 +127,7 @@ func (h *linuxHotkey) stopLocked() {
 }
 
 // readKeyEvents pumps EV_KEY events off an evdev node until stop is closed, the
-// read fails, or fn returns false. Both consumers — the live hotkey listener
-// and the capture reader — differ only in the state machine they run on top, so
-// the record parsing (24-byte stride, type/code/value at offsets 16/18/20)
-// lives here once.
+// read fails, or fn returns false. Each record occupies 24 bytes.
 func readKeyEvents(f *os.File, stop <-chan struct{}, fn func(code uint16, pressed, released bool) bool) {
 	buf := make([]byte, inputEventSize*16)
 	for {
@@ -236,119 +230,6 @@ func (h *linuxHotkey) Unregister() {
 
 func (h *linuxHotkey) Keydown() <-chan struct{} { return h.keydown }
 func (h *linuxHotkey) Keyup() <-chan struct{}   { return h.keyup }
-
-// Capture records the next modifier+key chord pressed on any keyboard.
-func (h *linuxHotkey) Capture(cancel <-chan struct{}) (Combo, error) {
-	keyboards, err := findKeyboards()
-	if err != nil || len(keyboards) == 0 {
-		return Combo{}, ErrCaptureCanceled
-	}
-	result := make(chan Combo, 1)
-	canceled := make(chan struct{}, 1)
-	stop := make(chan struct{})
-	var files []*os.File
-	for _, path := range keyboards {
-		f, err := os.Open(path)
-		if err != nil {
-			continue
-		}
-		files = append(files, f)
-		go captureReader(f, result, canceled, stop)
-	}
-	defer func() {
-		close(stop)
-		for _, f := range files {
-			f.Close()
-		}
-	}()
-	if len(files) == 0 {
-		return Combo{}, ErrCaptureCanceled
-	}
-
-	select {
-	case c := <-result:
-		return c, nil
-	case <-canceled:
-		return Combo{}, ErrCaptureCanceled
-	case <-cancel:
-		return Combo{}, ErrCaptureCanceled
-	case <-time.After(captureTimeout):
-		return Combo{}, ErrCaptureCanceled
-	}
-}
-
-func captureReader(f *os.File, result chan<- Combo, canceled chan<- struct{}, stop chan struct{}) {
-	held := map[string]bool{}
-
-	readKeyEvents(f, stop, func(evCode uint16, pressed, released bool) bool {
-		if name, ok := modName(evCode); ok {
-			if pressed {
-				held[name] = true
-			} else if released {
-				held[name] = false
-			}
-			return true
-		}
-		if !pressed {
-			return true
-		}
-		// A non-modifier key was pressed.
-		var mods []string
-		for _, name := range modOrder {
-			if held[name] {
-				mods = append(mods, name)
-			}
-		}
-		if len(mods) == 0 {
-			if evCode == keyEsc {
-				select {
-				case canceled <- struct{}{}:
-				default:
-				}
-				return false
-			}
-			return true // ignore unmodified keys
-		}
-		select {
-		case result <- Combo{Mods: mods, Key: int(evCode), Label: comboLabel(mods, evCode)}:
-		default:
-		}
-		return false
-	})
-}
-
-func modName(code uint16) (string, bool) {
-	for name, codes := range linuxMods {
-		for _, c := range codes {
-			if c == code {
-				return name, true
-			}
-		}
-	}
-	return "", false
-}
-
-func comboLabel(mods []string, key uint16) string {
-	return ComboLabel(mods, keyGlyph(key))
-}
-
-func keyGlyph(code uint16) string {
-	if g, ok := linuxKeyGlyphs[code]; ok {
-		return g
-	}
-	return fmt.Sprintf("Key%d", code)
-}
-
-var linuxKeyGlyphs = map[uint16]string{
-	16: "Q", 17: "W", 18: "E", 19: "R", 20: "T", 21: "Y", 22: "U", 23: "I", 24: "O", 25: "P",
-	30: "A", 31: "S", 32: "D", 33: "F", 34: "G", 35: "H", 36: "J", 37: "K", 38: "L",
-	44: "Z", 45: "X", 46: "C", 47: "V", 48: "B", 49: "N", 50: "M",
-	2: "1", 3: "2", 4: "3", 5: "4", 6: "5", 7: "6", 8: "7", 9: "8", 10: "9", 11: "0",
-	57: "Space", 15: "Tab", 28: "Enter", 1: "Esc",
-	103: "↑", 105: "←", 106: "→", 108: "↓",
-	59: "F1", 60: "F2", 61: "F3", 62: "F4", 63: "F5", 64: "F6",
-	65: "F7", 66: "F8", 67: "F9", 68: "F10", 87: "F11", 88: "F12",
-}
 
 func findKeyboards() ([]string, error) {
 	entries, err := os.ReadDir("/dev/input")

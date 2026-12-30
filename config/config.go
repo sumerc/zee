@@ -20,14 +20,16 @@ import (
 type Settings struct {
 	// Note is the warning save writes at the top of config.json (JSON has no
 	// comments); its value is ignored when the file is read.
-	Note      string       `json:"_note"`
-	Language  string       `json:"language"`
-	Device    string       `json:"device"`
-	Provider  string       `json:"provider"`
-	Model     string       `json:"model"`
-	Hotkey    hotkey.Combo `json:"hotkey"`
-	AutoPaste bool         `json:"auto_paste"`
-	AutoStart bool         `json:"auto_start"`
+	Note     string `json:"_note"`
+	Language string `json:"language"`
+	// TinyASR starts in Auto independently of the global English preference.
+	TinyASRLanguage string       `json:"tinyasr_language,omitempty"`
+	Device          string       `json:"device"`
+	Provider        string       `json:"provider"`
+	Model           string       `json:"model"`
+	Hotkey          hotkey.Combo `json:"hotkey"`
+	AutoPaste       bool         `json:"auto_paste"`
+	AutoStart       bool         `json:"auto_start"`
 	// TailWaitMs keeps the mic open this many ms after the hotkey is released so
 	// a fast keyup doesn't clip the last word. 0 disables the wait.
 	TailWaitMs int `json:"tail_wait_ms"`
@@ -37,6 +39,14 @@ type Settings struct {
 	// PostTranscribe rewrites each transcript with an LLM before it is pasted
 	// (see the posttranscribe package). Off unless Active names a profile.
 	PostTranscribe PostTranscribe `json:"post_transcribe"`
+}
+
+// LanguageFor keeps the other providers' saved language when switching models.
+func (s Settings) LanguageFor(provider string) string {
+	if provider == "tinyasr" {
+		return s.TinyASRLanguage
+	}
+	return s.Language
 }
 
 // PostTranscribe is the post_transcribe block of config.json. Active picks a
@@ -223,6 +233,9 @@ func Load() error {
 		loadFailed = true
 		return fmt.Errorf("invalid config.json, using defaults: %w", err)
 	}
+	if s.Provider == "tinyasr" && s.Model == "tinyasr-tr" {
+		s.Model, s.TinyASRLanguage = "tinyasr", "tr"
+	}
 	current = s
 	return nil
 }
@@ -282,7 +295,7 @@ func Save(s Settings) error {
 // fileNote is the warning at the top of config.json: the file is zee's own
 // state, and a hand edit is lost when zee next saves over it (an accepted
 // risk; see CLAUDE.md).
-const fileNote = "zee's own settings, written by zee (for its settings window, Settings…) and `zee setup`. Not designed for editing by hand: zee reads it only at start, and its next save writes over your edit. Use at your own risk."
+const fileNote = "zee's own settings, written by the Setup and Settings windows. Not designed for editing by hand: zee reads it only at start, and its next save writes over your edit. Use at your own risk."
 
 func save(s Settings) error {
 	s.Note = fileNote

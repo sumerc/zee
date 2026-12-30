@@ -76,7 +76,7 @@ func HasAccessibility() bool { return C.permAXTrusted() == 1 }
 
 // InitialAccessibility avoids adding a disabled row on first launch. The
 // event-posting preflight can stay false after a grant. Once the user opens
-// Accessibility, poll HasAccessibility directly, as the CLI does.
+// Accessibility, poll HasAccessibility directly.
 func InitialAccessibility() bool { return C.permCanPost() == 1 && HasAccessibility() }
 
 // RequestAccessibility shows the system prompt directing the user to grant

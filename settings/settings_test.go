@@ -179,3 +179,30 @@ func TestRunTestOutputBounded(t *testing.T) {
 		t.Errorf("clipTest(short) = %q", got)
 	}
 }
+
+func TestTinyASRLanguage(t *testing.T) {
+	s := config.Settings{Language: "en", Provider: "parakeet"}
+	for _, step := range []struct{ body, want string }{
+		{`{"provider":"tinyasr","model":"tinyasr"}`, ""},
+		{`{"language":"tr"}`, "tr"},
+		{`{"provider":"whisper"}`, "en"},
+		{`{"language":"fr"}`, "fr"},
+		{`{"provider":"tinyasr"}`, "tr"},
+		{`{"language":""}`, ""},
+		{`{"provider":"whisper"}`, "fr"},
+	} {
+		if err := Apply(&s, change(t, step.body)); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.LanguageFor(s.Provider); got != step.want {
+			t.Fatalf("%s: got %q, want %q", step.body, got, step.want)
+		}
+	}
+}
+
+func TestUnsupportedTinyASRLanguage(t *testing.T) {
+	s := config.Settings{Provider: "tinyasr", TinyASRLanguage: "tr"}
+	if err := Apply(&s, change(t, `{"language":"fr"}`)); err == nil || s.TinyASRLanguage != "tr" {
+		t.Fatal("stored unsupported TinyASR language")
+	}
+}

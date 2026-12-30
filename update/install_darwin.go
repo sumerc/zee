@@ -46,19 +46,6 @@ func removeStaging(work string) {
 	}
 }
 
-func Install(rel Release) (string, error) {
-	p, err := Prepare(context.Background(), rel, nil)
-	if err != nil {
-		return "", err
-	}
-	defer p.Close()
-	path, err := p.Install()
-	if err == nil {
-		discard(transferDir(rel.Version))
-	}
-	return path, err
-}
-
 // Restage only accepts a previously verified archive.
 func Restage(ctx context.Context, rel Release) (*Prepared, error) {
 	return prepareRelease(ctx, rel, nil, true)

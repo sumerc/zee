@@ -6,11 +6,13 @@ before:
     # build links them (darwin/arm64 only; no-op elsewhere). whisper-lib and
     # llama-lib both depend on parakeet-lib, which builds the shared ggml.
     - git submodule update --init --recursive
-    - make libs
+    - make libs tinyasr-lib
     - packaging/mkicns.sh packaging/appicon.png
 
 builds:
   - id: zee
+    flags:
+      - -tags=tinyasr
     env:
       - CGO_ENABLED=1
       # Stamp the macOS 11.0 deploy target so the binary runs on every supported
@@ -23,7 +25,7 @@ builds:
     goarch:
       - arm64 # Apple Silicon only — local STT (parakeet.cpp) is arm64-only
     ldflags:
-      - -s -w -X main.version={{ .Version }}
+      - -s -w -extldflags=-Wl,-dead_strip -X main.version={{ .Version }}
   # The settings window the tray's Settings… opens; it ships next to zee.
   - id: zee-settings
     main: ./cmd/zee-settings
@@ -31,7 +33,7 @@ builds:
     # Without it Wails runs in debug mode: Web Inspector on, and it reads
     # FRONTEND_DEVSERVER_URL from the environment.
     flags:
-      - -tags=production
+      - -tags=production,tinyasr
     env:
       - CGO_ENABLED=1
       - CGO_CFLAGS=-mmacosx-version-min=11.0
@@ -42,12 +44,19 @@ builds:
     goarch:
       - arm64
     ldflags:
-      - -s -w -X main.version={{ .Version }}
+      - -s -w -extldflags=-Wl,-dead_strip -X main.version={{ .Version }}
 
 archives:
   - builds:
       - zee
       - zee-settings
+    files:
+      - LICENSE
+      - THIRD_PARTY_LICENSES
+      - README.md
+      - CHANGELOG.md
+      - models/tinyasr/TinyASR-LICENSE
+      - models/tinyasr/Silero-LICENSE
     name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
 
 checksum:

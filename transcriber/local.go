@@ -281,6 +281,9 @@ func (p *localProvider) GetModel() string { p.mu.Lock(); defer p.mu.Unlock(); re
 // hides its latency (the record→inference guard keeps switches out of an
 // active cycle); a load failure surfaces there.
 func (p *localProvider) SetModel(id string) {
+	if m, ok := localmodel.ByID(id); ok && m.Engine == p.name {
+		id = m.ID
+	}
 	p.mu.Lock()
 	same := id == p.modelID
 	p.modelID = id
@@ -313,7 +316,7 @@ func (p *localProvider) Transcribe(audioData []byte, format, lang, hints string)
 	if err != nil {
 		return nil, err
 	}
-	res := &Result{Text: sr.Text}
+	res := &Result{Text: sr.Text, Lang: sr.Lang}
 	if sr.Batch != nil {
 		res.InferenceMs = sr.Batch.InferenceMs
 		res.Duration = sr.Batch.AudioLengthS
@@ -349,7 +352,7 @@ func (p *localProvider) readyEngine() (localEngine, error) {
 	return p.loadLocked()
 }
 
-// Setup, doctor and the menu can each own a model. Keep track of live
+// Setup and the menu can each own a model. Keep track of live
 // allocations so even a signal during warmup has a synchronous exit path.
 var (
 	residentMu sync.Mutex

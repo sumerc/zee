@@ -2,6 +2,7 @@ package localmodel
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,18 +23,28 @@ import (
 // TestSourceURL: a model with a Source downloads from it, pinned to a commit
 // so its SHA256 cannot drift; the rest come from the models release.
 func TestSourceURL(t *testing.T) {
-	for _, m := range All() {
-		if m.Source == "" {
-			if want := baseURL + m.Filename; m.URL() != want {
-				t.Errorf("%s: URL = %q, want %q", m.ID, m.URL(), want)
+	for _, group := range All() {
+		files := group.Files
+		if len(files) == 0 {
+			files = []Model{group}
+		}
+		for _, m := range files {
+			filename := m.Filename
+			if m.UnpackedBytes > 0 {
+				filename += ".gz"
 			}
-			continue
-		}
-		if m.URL() != m.Source || !strings.HasSuffix(m.Source, "/"+m.Filename) {
-			t.Errorf("%s: URL = %q, want Source ending in /%s", m.ID, m.URL(), m.Filename)
-		}
-		if !regexp.MustCompile(`/resolve/[0-9a-f]{40}/`).MatchString(m.Source) {
-			t.Errorf("%s: Source %q is not pinned to a commit", m.ID, m.Source)
+			if m.Source == "" {
+				if want := baseURL + m.Filename; m.URL() != want {
+					t.Errorf("%s: URL = %q, want %q", m.ID, m.URL(), want)
+				}
+				continue
+			}
+			if m.URL() != m.Source || !strings.HasSuffix(m.Source, "/"+filename) {
+				t.Errorf("%s: URL = %q, want Source ending in /%s", m.ID, m.URL(), m.Filename)
+			}
+			if !regexp.MustCompile(`/resolve/[0-9a-f]{40}/`).MatchString(m.Source) {
+				t.Errorf("%s: Source %q is not pinned to a commit", m.ID, m.Source)
+			}
 		}
 	}
 }
@@ -245,7 +256,10 @@ func TestRemoveOrphanParts(t *testing.T) {
 	t.Setenv("ZEE_MODELS_DIR", dir)
 	m := Model{ID: "orphans", Filename: "x.gguf", SizeBytes: int64(len(data)), SHA256: sum, Source: serveData(t, data).URL}
 	current := filepath.Base(partPath(Default()))
-	for _, n := range []string{current, ".dropped-q4.gguf.part", ".x.gguf.123.part", ".busy.gguf.part", "notes.part"} {
+	original := models
+	models = append(slices.Clone(models), Model{ID: "group", Files: []Model{{Filename: "other.tzf"}}})
+	defer func() { models = original }()
+	for _, n := range []string{current, ".other.tzf.part", ".dropped-q4.gguf.part", ".x.gguf.123.part", ".busy.gguf.part", "notes.part"} {
 		if err := os.WriteFile(filepath.Join(dir, n), []byte("part"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -267,7 +281,7 @@ func TestRemoveOrphanParts(t *testing.T) {
 	for _, e := range entries {
 		left = append(left, e.Name())
 	}
-	want := []string{current, ".busy.gguf.part", "notes.part", "x.gguf"}
+	want := []string{current, ".other.tzf.part", ".busy.gguf.part", "notes.part", "x.gguf"}
 	slices.Sort(want)
 	if !slices.Equal(left, want) {
 		t.Errorf("left %v, want %v", left, want)
@@ -380,5 +394,132 @@ func TestSyncBundledRevisions(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(optional); string(data) != "mine" {
 		t.Fatal("optional model changed")
+	}
+}
+
+func TestGroupedDownload(t *testing.T) {
+	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
+	var buf bytes.Buffer
+	z := gzip.NewWriter(&buf)
+	_, _ = z.Write([]byte("unpacked"))
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	sum := sha256.Sum256(data)
+	first := Model{Filename: "one", SizeBytes: int64(len(data)), SHA256: hex.EncodeToString(sum[:]), UnpackedBytes: 8, Source: serveData(t, data).URL}
+	second := first
+	second.Filename = "two"
+	wait := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(wait)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	second.Source = srv.URL
+	group := Model{ID: "group", SizeBytes: 2 * first.SizeBytes, Files: []Model{first, second}}
+	j := start(group)
+	select {
+	case <-wait:
+	case <-j.done:
+		t.Fatalf("second request not started: %v", j.err)
+	}
+	status := Downloads()[group.ID]
+	Stop(group.ID)
+	<-j.done
+	if status.Done != first.SizeBytes || status.Total != group.SizeBytes || Present(group) || !Present(first) || Partial(group) != first.SizeBytes {
+		t.Fatalf("lost group progress: %+v", status)
+	}
+	group.Files[0].Source = "invalid"
+	group.Files[1].Source = first.Source
+	group.Files[1].SHA256 = "invalid"
+	if err := Download(group, nil); err == nil || Present(second) {
+		t.Fatal("accepted bad checksum")
+	}
+	group.Files[1].SHA256 = first.SHA256
+	group.Files[1].UnpackedBytes = 7
+	if err := Download(group, nil); err == nil || Present(second) {
+		t.Fatal("accepted oversized gzip")
+	}
+	group.Files[1].UnpackedBytes = 8
+	if err := os.WriteFile(partPath(second)+".unpack", []byte("incomplete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Force failure before the HTTP request, even on a nearly empty disk.
+	if checkDiskSpace(Dir(), 1<<60) != nil {
+		group.Files[1].UnpackedBytes = 1 << 60
+		if err := Download(group, nil); err == nil || !strings.Contains(err.Error(), "disk space") {
+			t.Fatalf("expected free space failure: %v", err)
+		}
+		group.Files[1].UnpackedBytes = 8
+		if _, err := os.Stat(partPath(second) + ".unpack"); !os.IsNotExist(err) {
+			t.Fatalf("interrupted output still on disk: %v", err)
+		}
+	}
+	// The previous expansion failed after the full transfer. No network
+	// access is necessary to verify and install the cached bytes.
+	if n := Partial(group); n != group.SizeBytes {
+		t.Fatalf("complete archive not shown for resume: %d", n)
+	}
+	group.Files[1].Source = "invalid"
+	if err := Download(group, nil); err != nil || !Present(group) {
+		t.Fatalf("offline resume: %v", err)
+	}
+	if _, err := os.Stat(partPath(second)); !os.IsNotExist(err) {
+		t.Fatalf("complete part left behind: %v", err)
+	}
+	if n := Partial(group); n != 0 {
+		t.Fatalf("installed group still resumable: %d", n)
+	}
+	for _, f := range group.Files {
+		b, err := os.ReadFile(Path(f))
+		if err != nil || string(b) != "unpacked" {
+			t.Fatalf("installed file %s: %v", f.Filename, err)
+		}
+	}
+}
+
+func TestDownloadSpace(t *testing.T) {
+	for _, unpacked := range []int64{0, 5 << 20} {
+		m := Model{SizeBytes: 4 << 20, UnpackedBytes: unpacked}
+		for part, missing := range map[int64]int64{0: 4 << 20, 2 << 20: 2 << 20, 4 << 20: 0, 5 << 20: 0} {
+			if got := m.spaceNeeded(part); got != missing+unpacked {
+				t.Fatalf("part %d, unpack %d: got %d", part, unpacked, got)
+			}
+		}
+	}
+}
+
+func TestDamagedCompleteArchiveRestarts(t *testing.T) {
+	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
+	// Keep the corrupted prefix outside the overlap of a normal Range retry.
+	raw, _ := testData(2*resumeOverlap + 1)
+	var buf bytes.Buffer
+	z, err := gzip.NewWriterLevel(&buf, gzip.NoCompression)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := z.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	sum := sha256.Sum256(data)
+	m := Model{ID: "retry", Filename: "retry", SizeBytes: int64(len(data)), SHA256: hex.EncodeToString(sum[:]), UnpackedBytes: int64(len(raw)), Source: serveData(t, data).URL}
+	corrupt := bytes.Clone(data)
+	corrupt[0] ^= 1
+	if err := os.WriteFile(partPath(m), corrupt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if n := Partial(m); n != m.SizeBytes {
+		t.Fatalf("complete partial: %d", n)
+	}
+	if err := Download(m, nil); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(Path(m)); err != nil || !bytes.Equal(b, raw) {
+		t.Fatal("did not replace damaged archive")
 	}
 }

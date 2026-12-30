@@ -3,28 +3,22 @@
 Everything that doesn't belong in the [README](../README.md): the full flag
 surface, environment variables, building from source, and testing.
 
-## Subcommands
-
-| Command | What it does |
-|---|---|
-| `zee setup` | Interactive wizard: microphone + live transcription test, hotkey capture + fire test, permissions, cloud providers (each API key live-tested) |
-| `zee doctor` | Zero-question health check against your saved config: hold the hotkey, speak, release. Exit code reflects health |
-| `zee update` | With Zee closed, download and verify the latest DMG, install it and reopen Zee. Restore any missing permissions in the app. |
+Open Zee to set up the microphone, shortcut and permissions. To install
+an update, choose **Check for Updates…** in the menu bar.
 
 ## Flags
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `-format` | `mp3@16` | Audio format: `mp3@16`, `mp3@64`, or `flac` |
-| `-lang` | `en` | Language code (`en`, `tr`, `es`, …); empty = auto-detect |
+| `-lang` | `en` | Language code. TinyASR defaults to Auto and accepts `en`, `tr` or an empty string. Other models use the saved language when available. |
 | `-device` | (system default) | Use named microphone device |
-| `-provider` | (saved config) | Transcription provider (`parakeet`, `whisper`, `groq`, …) |
+| `-provider` | (saved config) | Transcription provider (`parakeet`, `whisper`, `tinyasr`, `groq`, …) |
 | `-model` | (saved config) | Model ID for the selected provider |
 | `-autopaste` | `true` | Auto-paste into the focused window |
 | `-hints` | – | Vocabulary hints, comma-separated (overrides `hints.txt`; `-hints ""` = none) |
 | `-no-hints` | `false` | Ignore `hints.txt` and send no hints; cannot be combined with a non-empty `-hints` |
 | `-transcribe` | – | Transcribe audio file(s) and exit; extra files may follow as positional args, one transcript per line |
-| `-setup` | `false` | Same as `zee setup` |
 | `-debug-transcribe` | `false` | Log transcription text and save each clip's audio + transcript under `recordings/` (diagnostics are always logged) |
 | `-logpath` | OS-specific | Log directory (`./` for current dir) |
 | `-benchmark` | – | WAV file to benchmark instead of live recording |
@@ -49,7 +43,7 @@ app):
 
 | File | Contents |
 |---|---|
-| `config.json` | Settings: provider, model, device, hotkey, language, auto-paste, post-transcribe. zee's own state, written by zee (for the settings window, tray → **Settings…**) and `zee setup`. zee reads it only at start; edit it by hand at your own risk — zee's next save writes over your edit |
+| `config.json` | Settings: provider, model, device, hotkey, language, auto-paste, post-transcribe. zee's own state, written by zee (for the settings window, tray → **Settings…**) and the first-run window. zee reads it only at start; edit it by hand at your own risk — zee's next save writes over your edit |
 | `credentials.json` | Per-provider API keys, mode 0600. Environment variables are *not* read |
 | `hints.txt` | Vocabulary hints fed to the model |
 | `samples/` | Recordings saved from the tray, plus auto-saved failures |
@@ -155,7 +149,7 @@ Prompt variables, in Go template syntax — `{{.Name}}`, and
 
 | Variable | Value |
 |---|---|
-| `{{.Language}}` | The transcript's language in English, e.g. `Turkish`: the one you set, or with Auto-detect the one the transcription detected (local Whisper, Groq, Deepgram and ElevenLabs report it; Mistral and OpenAI do not). Empty when unknown, and always empty for `groq`, `openai` and `command`, whose models run without it. The local model needs it to not translate. |
+| `{{.Language}}` | The transcript's language in English, e.g. `Turkish`: the one you set, or with Auto-detect the one the transcription detected (local Whisper and TinyASR, Groq, Deepgram and ElevenLabs report it; Mistral and OpenAI do not). Empty when unknown, and always empty for `groq`, `openai` and `command`, whose models run without it. The local model needs it to not translate. |
 | `{{.Hints}}` | Your vocabulary from `hints.txt`, comma-separated; empty when there is none. |
 
 A prompt that uses another name, or does not parse, fails that rewrite: the
@@ -225,6 +219,19 @@ On macOS 27, look for **Device Control and Data Access**. Starting with
 **System & App Protection Override** for app control. You can also turn off
 Auto-paste and choose **Copy Last Recorded Text** from the menu bar.
 
+### TinyASR
+
+Download **TinyASR** from **Settings → Transcribe**, then select it. Auto selects English
+or Turkish once per recording and retries the other pack if the first
+decode is empty. It can miss a language switch within a recording.
+The selection is independent of the language used by other providers.
+For file transcription with the installed app, use the same model directory
+as Settings. Run the following command after the download finishes.
+
+```bash
+/Applications/Zee.app/Contents/MacOS/zee -provider tinyasr -lang "" -transcribe clip.wav
+```
+
 ### Standalone CLI
 
 To run the command-line binary from a terminal, use the following commands.
@@ -249,7 +256,9 @@ make app          # macOS DMG
 ```
 
 `make build` prepares the submodules, static libraries and bundled models.
-For DMG builds, `make app` uses the Command Line Tools’ Python and pip
+The DMG adds the TinyASR runtime, which requires a Rust compiler with edition 2024
+support on the first build. The build reuses cached models and verifies
+them before signing. For DMG builds, `make app` uses the Command Line Tools’ Python and pip
 to install the pinned packages in `packaging/dmg-requirements.txt` in a
 temporary folder. The build sets the Finder window layout without opening
 Finder.
@@ -293,7 +302,9 @@ already uses that shortcut, quit it or select another shortcut in the test.
 **Done** on the final screen exits without starting the tray.
 
 Both the DMG and the test app include Whisper and Parakeet 110M.
-On launch, Zee copies new or changed bundled models to
+TinyASR is optional. Its two language packs, TinyLID and voice activity detector
+download together to the user model folder. The download can resume after interruption.
+On launch, Zee copies new or changed Whisper and Parakeet models to
 `~/Library/Application Support/zee/models/` and verifies each copy before
 replacing a file. Each model’s SHA-256 identifies its revision. Matching
 files stay in place. Setup works offline.

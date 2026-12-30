@@ -1,107 +1,21 @@
 package setup
 
 import (
+	_ "embed"
 	"os"
 	"testing"
 
+	"zee/audio"
 	"zee/config"
 	"zee/hotkey"
 	"zee/localmodel"
 	"zee/transcriber"
 )
 
-// withStdin redirects os.Stdin to a pipe carrying input for the duration of fn.
-func withStdin(t *testing.T, input string, fn func()) {
-	t.Helper()
-	old := os.Stdin
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	os.Stdin = r
-	go func() { w.WriteString(input); w.Close() }()
-	defer func() { os.Stdin = old; r.Close() }()
-	fn()
-}
+//go:embed sample_en.wav
+var sampleSpeechWAV []byte
 
-// TestReadLineNoSwallow guards the fix for the input-buffering bug: each readLine
-// must consume exactly one line, leaving the rest for the next prompt (a shared
-// bufio.Reader used to swallow everything into its buffer, so later prompts got
-// EOF and silently took defaults).
-func TestReadLineNoSwallow(t *testing.T) {
-	withStdin(t, "one\ntwo\nthree\n", func() {
-		for _, want := range []string{"one", "two", "three"} {
-			if got := readLine(); got != want {
-				t.Fatalf("readLine() = %q, want %q (bytes were swallowed?)", got, want)
-			}
-		}
-	})
-}
-
-func TestCurrentComboDefaultsWhenUnset(t *testing.T) {
-	config.SetDir(t.TempDir())
-	if err := config.Load(); err != nil {
-		t.Fatal(err)
-	}
-	got := currentCombo()
-	if !comboEqual(got, hotkey.DefaultCombo()) {
-		t.Fatalf("currentCombo() = %+v, want default %+v", got, hotkey.DefaultCombo())
-	}
-}
-
-func TestCurrentComboUsesSaved(t *testing.T) {
-	config.SetDir(t.TempDir())
-	if err := config.Load(); err != nil {
-		t.Fatal(err)
-	}
-	config.Update(func(s *config.Settings) {
-		s.Hotkey = hotkey.Combo{Mods: []string{"option"}, Key: 49, Label: "⌥Space"}
-	})
-	got := currentCombo()
-	if got.Label != "⌥Space" || got.Key != 49 || len(got.Mods) != 1 || got.Mods[0] != "option" {
-		t.Fatalf("currentCombo() = %+v, want the saved ⌥Space combo", got)
-	}
-}
-
-func TestProviderReady(t *testing.T) {
-	config.SetDir(t.TempDir())
-	if err := config.Load(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { transcriber.SetKeySource(func(string) string { return "" }) })
-
-	// Cloud provider selected but no key → not ready.
-	config.Update(func(s *config.Settings) { s.Provider = "groq" })
-	transcriber.SetKeySource(func(string) string { return "" })
-	if ok, detail := providerReady(); ok {
-		t.Errorf("groq without key: ready=true (detail %q), want false", detail)
-	}
-
-	// Key present via the injected source → ready, labelled Groq.
-	transcriber.SetKeySource(func(p string) string {
-		if p == "groq" {
-			return "gsk_x"
-		}
-		return ""
-	})
-	ok, detail := providerReady()
-	if !ok || detail != "Groq" {
-		t.Errorf("groq with key: ready=%v detail=%q, want true/\"Groq\"", ok, detail)
-	}
-}
-
-func TestBoolWord(t *testing.T) {
-	if got := boolWord(true, "yes", "no"); got != "yes" {
-		t.Errorf("boolWord(true) = %q", got)
-	}
-	if got := boolWord(false, "yes", "no"); got != "no" {
-		t.Errorf("boolWord(false) = %q", got)
-	}
-}
-
-func comboEqual(a, b hotkey.Combo) bool {
-	return a.Equal(b) && a.Label == b.Label
-}
+var sampleSpeechPCM, _ = audio.WAVToPCM(sampleSpeechWAV)
 
 func TestSetupChoices(t *testing.T) {
 	config.SetDir(t.TempDir())
@@ -131,9 +45,12 @@ func TestSetupChoices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if p.Name != localmodel.EngineWhisper {
+		t.Fatal("microphone setup must use Whisper")
+	}
 	install(localmodel.IDGemma4E2B)
 	a := Action{Hotkey: hotkey.Presets()[1], Device: "Test input"}
-	if err := saveChoices(a, p, false); err != nil {
+	if err := saveChoices(a, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := config.Load(); err != nil {
@@ -143,7 +60,7 @@ func TestSetupChoices(t *testing.T) {
 	if s.PostTranscribe.Active != "" || s.PostTranscribe.Model != "" {
 		t.Fatal("a downloaded LLM must not configure post-processing")
 	}
-	if s.Provider != localmodel.EngineWhisper || s.Model != localmodel.IDWhisperQ5 || s.Device != a.Device || s.Language != "" || s.AutoPaste || !s.Hotkey.Equal(a.Hotkey) {
+	if s.Provider != localmodel.EngineParakeet || s.Model != localmodel.ID110mEN || s.Device != a.Device || s.Language != "en" || s.AutoPaste || !s.Hotkey.Equal(a.Hotkey) {
 		t.Fatalf("setup choices did not survive restart: %+v", s)
 	}
 }
@@ -184,10 +101,9 @@ func TestRepairPreservesSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The test runs with local Whisper and falls back to the default input.
-	whisper := transcriber.ProviderInfo{Name: localmodel.EngineWhisper, DefaultModel: localmodel.IDWhisperQ5}
 	a := Action{KeepDevice: true, Hotkey: hotkey.Presets()[1], AutoPaste: false}
 	for _, device := range []string{s.Device, "New microphone"} {
-		if err := saveChoices(a, whisper, true); err != nil {
+		if err := saveChoices(a, true); err != nil {
 			t.Fatal(err)
 		}
 		if err := config.Load(); err != nil {
@@ -315,27 +231,5 @@ func TestUnavailableShortcutLeavesPreviousResult(t *testing.T) {
 	invalid := hotkey.Combo{Key: 12, Label: "Q"}
 	if _, err := w.Handle(Action{Op: "shortcut", Hotkey: invalid}); err == nil || !w.passed(saved) {
 		t.Fatalf("invalid shortcut replaced the passed test: %v", err)
-	}
-}
-
-func TestCLIChoiceInvalidatesDraftBeforeCompletion(t *testing.T) {
-	config.SetDir(t.TempDir())
-	defer config.SetDir("")
-	if err := config.Load(); err != nil {
-		t.Fatal(err)
-	}
-	saveCLIChoice(func(s *config.Settings) { s.Device = "Original" })
-	if _, err := os.Stat(PendingPath()); !os.IsNotExist(err) {
-		t.Fatal("created a marker without a draft")
-	}
-	if err := config.WritePrivate(PendingPath(), []byte(`{"Op":"arm","Device":"USB"}`)); err != nil {
-		t.Fatal(err)
-	}
-	saveCLIChoice(func(s *config.Settings) { s.Device = "AirPods" })
-	if b, err := os.ReadFile(PendingPath()); err != nil || len(b) != 0 {
-		t.Fatalf("expected empty marker, got %q, %v", b, err)
-	}
-	if err := config.Load(); err != nil || config.Get().Device != "AirPods" {
-		t.Fatal("CLI change lost")
 	}
 }

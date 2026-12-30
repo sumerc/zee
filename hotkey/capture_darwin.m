@@ -7,23 +7,6 @@ extern void goHotkeyCaptured(int keycode, unsigned long mods);
 static id _monitor = nil;
 static id _resign = nil;
 
-// startHotkeyCapture installs a passive global key-down monitor on the main
-// run loop. Each key-down forwards its keycode + device-independent modifier
-// flags to Go. It does not consume the event.
-void startHotkeyCapture(void) {
-	dispatch_async(dispatch_get_main_queue(), ^{
-		if (_monitor != nil) {
-			return;
-		}
-		_monitor = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown
-			handler:^(NSEvent *e) {
-				unsigned long flags = (unsigned long)([e modifierFlags] &
-					NSEventModifierFlagDeviceIndependentFlagsMask);
-				goHotkeyCaptured((int)[e keyCode], flags);
-			}];
-	});
-}
-
 // Install only in the window that opened the recorder. A click (including
 // Cancel) or focus loss has the same effect as pressing Escape.
 void startLocalCapture(void) {

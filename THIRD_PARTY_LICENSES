@@ -80,7 +80,7 @@ conversions of the NVIDIA NeMo Parakeet checkpoints:
   License: CC-BY-4.0 — https://creativecommons.org/licenses/by/4.0/
 
 Changes made: the original NeMo checkpoints were converted to the GGUF format
-for use with parakeet.cpp; the v3 model is additionally quantized (q4_k). No
+for use with parakeet.cpp. The 110M and v3 models use Q4_K quantization. No
 other modifications were made to the model weights.
 
 "Parakeet", "NeMo", and "NVIDIA" are trademarks of NVIDIA Corporation. Zee is
@@ -230,3 +230,12 @@ the user asks for it. The file is Unsloth's GGUF conversion and quantization
 
 Gemma is a trademark of Google LLC. Zee is not affiliated with, sponsored by, or
 endorsed by Google.
+
+TinyASR and TinyLID — local speech recognition and language detection
+https://github.com/dkaraush/tinyasr
+https://huggingface.co/TelegramMessenger/TinyASR
+Apache License 2.0 (see TinyASR-LICENSE in the app resources)
+
+Silero VAD — voice activity detection
+https://github.com/snakers4/silero-vad
+MIT License (see Silero-LICENSE in the app resources)

@@ -207,7 +207,7 @@ func (w *Window) start(a Action) error {
 		if a.Op == "check" {
 			return nil
 		}
-		if err := saveChoices(a, p, w.Existing); err != nil {
+		if err := saveChoices(a, w.Existing); err != nil {
 			return err
 		}
 		w.progress.Phase = "finished"
@@ -240,10 +240,12 @@ func setupWhisper() (transcriber.ProviderInfo, error) {
 	return p, nil
 }
 
-func saveChoices(a Action, p transcriber.ProviderInfo, existing bool) error {
+func saveChoices(a Action, existing bool) error {
 	s := config.Get()
 	if !existing {
-		s.Provider, s.Model, s.Language = p.Name, p.DefaultModel, ""
+		// The microphone test uses Whisper Auto. New profiles start dictating in English.
+		m := localmodel.Default()
+		s.Provider, s.Model, s.Language = m.Engine, m.ID, "en"
 	}
 	if !existing || !a.KeepDevice {
 		s.Device = a.Device

@@ -101,6 +101,7 @@ func ggmlBase(t *testing.T) string { return makeVar(t, "GGML_BASE") }
 // hashed would let a changed archive or header reuse stale cached cgo objects.
 func TestCgoPins(t *testing.T) {
 	for _, c := range []struct{ file, define, pin, pkg string }{
+		{"../../transcriber/tinyasr_darwin_arm64.go", "ZEE_TINYASR_BASE", "TINYASR_BASE", "transcriber"},
 		{"whisper.go", "ZEE_WHISPER_BASE", "WHISPER_BASE", "internal/whisper"},
 		{"../llama/llama.go", "ZEE_LLAMA_BASE", "LLAMA_BASE", "internal/llama"},
 		{"../parakeet/parakeet.go", "ZEE_PARAKEET_BASE", "PARAKEET_BASE", "internal/parakeet"},
@@ -118,8 +119,9 @@ func TestCgoPins(t *testing.T) {
 		if !strings.Contains(src, `#include "pin_gen.h"`) {
 			t.Errorf("%s: must #include \"pin_gen.h\" so go's cache sees engine changes", c.file)
 		}
+		root := "${SRCDIR}/" + strings.Repeat("../", strings.Count(c.pkg, "/")+1)
 		for _, line := range strings.Split(src, "\n") {
-			if lib, ok := strings.CutPrefix(line, "#cgo LDFLAGS: ${SRCDIR}/../../"); ok && strings.HasSuffix(lib, ".a") && !hashed[lib] {
+			if lib, ok := strings.CutPrefix(line, "#cgo LDFLAGS: "+root); ok && strings.HasSuffix(lib, ".a") && !hashed[lib] {
 				t.Errorf("%s links %s, which make's pin_header does not hash into pin_gen.h", c.file, lib)
 			}
 			glob := "/*.h"
@@ -129,7 +131,7 @@ func TestCgoPins(t *testing.T) {
 				continue
 			}
 			for _, flag := range strings.Fields(line) {
-				if dir, ok := strings.CutPrefix(flag, "-I${SRCDIR}/../../"); ok && !hashed[dir+glob] {
+				if dir, ok := strings.CutPrefix(flag, "-I"+root); ok && !hashed[dir+glob] {
 					t.Errorf("%s compiles against %s, missing from pin_header", c.file, dir+glob)
 				}
 			}
