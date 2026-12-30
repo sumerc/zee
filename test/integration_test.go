@@ -680,6 +680,9 @@ func TestMissingLocalModelCannotUseCloud(t *testing.T) {
 		models := t.TempDir()
 		t.Setenv("ZEE_MODELS_DIR", models)
 		if tc.provider == "" {
+			if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+				continue // Only Apple Silicon had the automatic local default.
+			}
 			// A standalone 0.6.0 user could run the local default without
 			// ever saving a provider. Simulate the old file with a sparse stub.
 			legacy := filepath.Join(models, "tdt_ctc-110m-f16.gguf")
