@@ -134,14 +134,18 @@ LLAMA_LIB     := $(LLAMA_DIR)/build-release/src/libllama.a
 # builds, so a Rosetta shell gets the same key as a native one.
 toolchain_id = echo "$(MACOS_MIN) $$(xcrun --show-sdk-version)"; \
 	env | grep -E '^(CMAKE_[A-Z_]*|[A-Za-z0-9_]*_ROOT|CC|CXX|OBJC|OBJCXX|ASM[A-Z_]*|FC|CUDACXX|CUDAHOSTCXX|HIPCXX|RC|SWIFTC|[A-Z]*FLAGS|CPATH|[A-Z_]*INCLUDE_PATH|LIBRARY_PATH|PKG_CONFIG_[A-Z_]*|SDKROOT|DEVELOPER_DIR|MACOSX_DEPLOYMENT_TARGET)=' \
-	  | grep -vE '^(MAKEFLAGS|MFLAGS|GOFLAGS)=' | LC_ALL=C sort; \
+	  | grep -vE '^(MAKEFLAGS|MFLAGS|GOFLAGS|CMAKE_BUILD_PARALLEL_LEVEL)=' | LC_ALL=C sort; \
 	cat "$$CMAKE_TOOLCHAIN_FILE" 2>/dev/null; \
 	"$${CC:-cc}" -arch arm64 --version; "$${CXX:-c++}" -arch arm64 --version; cmake --version | head -1
 
-# Shell: print a checkout's tracked changes (patches and hand edits) in a form
-# that does not depend on the user's git config. The index refresh only makes
-# the diff fast: a fresh checkout leaves entries git must re-read every time.
-src_diff = git -C $(1) update-index -q --refresh >/dev/null 2>&1; git -C $(1) diff --no-ext-diff --no-color --no-textconv --binary --submodule=short HEAD
+# Recheck the sources before publishing a build. A file saved while cmake
+# runs must not put the edited archive under the original checkout's key.
+# The index refresh keeps git diff fast on a fresh checkout.
+source_key = for d in $(1); do \
+	  git -C $$d update-index -q --refresh >/dev/null 2>&1; \
+	  git -C $$d rev-parse HEAD || exit 1; \
+	  git -C $$d diff --no-ext-diff --no-color --no-textconv --binary --submodule=short HEAD || exit 1; \
+	done
 
 # Shell: lib_cached,<name>,<src dirs>,<build dir>,<outputs>,<configure args>,<build cmd>,<after build>
 # Expects $$key (the content key; empty bypasses the cache) and $$pin (what
@@ -160,11 +164,11 @@ lib_cached = \
 	b=$(3); \
 	[ -n "$(ZEE_LIB_CACHE)" ] || key=; \
 	if [ -n "$$key" ]; then \
-	  key=$$(printf '%s\n' "$$key" '$(4)' '$(6)' '$(7)' | shasum -a 256 | cut -c1-64); \
-	  untracked=$$(for d in $(2); do git -C $$d ls-files --others --exclude-standard; done); \
-	  if [ -n "$$untracked" ]; then \
-	    echo "==> $(1): untracked files in the checkout, archive cache bypassed:"; echo "$$untracked" | head -5; key=; \
-	  fi; \
+	  cache_key() { (set -o pipefail; \
+	    untracked=$$(for d in $(2); do git -C $$d ls-files --others --exclude-standard || exit 1; done) || exit 1; \
+	    if [ -n "$$untracked" ]; then echo "==> $(1): untracked files in the checkout, archive cache bypassed" >&2; exit 1; fi; \
+	    { printf '%s\n' "$$inputs" '$(4)' '$(6)' '$(7)'; $(call source_key,$(2)); } | shasum -a 256 | cut -c1-64); }; \
+	  inputs=$$key; key=$$(cache_key) || key=; \
 	fi; \
 	e="$(ZEE_LIB_CACHE)/$(1)-$$key.tar"; hit=; \
 	if [ -n "$$key" ] && [ "$$(cat $$b/.zee-cache-key 2>/dev/null)" = "$$key" ] && (cd $$b && ls $(4) >/dev/null 2>&1); then hit=1; \
@@ -184,24 +188,27 @@ lib_cached = \
 	    echo "==> configuring $(1)"; \
 	    eval cmake $$cfg && echo "$$cfg $$pin" > $$b/.zee-configure || exit 1; \
 	  fi; \
-	  $(6) || exit 1; \
+	  env -u MAKEFLAGS -u MFLAGS $(6) -j "$${CMAKE_BUILD_PARALLEL_LEVEL:-$$(sysctl -n hw.ncpu)}" || exit 1; \
 	  $(7) \
 	  (cd $$b && ls $(4) >/dev/null) || { echo "==> $(1): the build did not produce $(4)"; exit 1; }; \
 	  if [ -n "$$key" ]; then \
-	    if mkdir -p "$(ZEE_LIB_CACHE)" && t=$$(mktemp "$(ZEE_LIB_CACHE)/.tmp.XXXXXX") && \
+	    current=$$(cache_key) || current=; \
+	    if [ "$$key" != "$$current" ]; then echo "==> $(1): sources changed during build, retry"; rm -f $$b/.zee-configure; exit 1; fi; \
+	    if mkdir -p "$(ZEE_LIB_CACHE)" && t=$$(mktemp "$(ZEE_LIB_CACHE)/.zee-tmp.XXXXXX") && \
 	      (cd $$b && tar -cf - $(4)) > "$$t" && mv -f "$$t" "$$e"; then echo "$$key" > $$b/.zee-cache-key; \
 	    else echo "==> $(1): warning: could not store the archives in $(ZEE_LIB_CACHE)"; rm -f "$$t"; fi; \
-	    find "$(ZEE_LIB_CACHE)" -name '*.tar' -mtime +30 -delete; \
-	    find "$(ZEE_LIB_CACHE)" -name '.tmp.*' -mmin +60 -delete; \
+	    /usr/bin/find -E "$(ZEE_LIB_CACHE)" -maxdepth 1 -type f -regex '.*/(parakeet|whisper|llama)-[0-9a-f]{64}\.tar' -mtime +30 -delete; \
+	    find "$(ZEE_LIB_CACHE)" -maxdepth 1 -type f -name '.zee-tmp.??????' -mmin +60 -delete; \
 	  fi; \
 	fi
 
 # Shell: pin_header,<cgo package dir>,<archives>. Writes <dir>/pin_gen.h from
 # $$key (the engine's cache key: pins, patches, flags) and the archives' SHA-256,
 # only when its content changes, so go recompiles that one package exactly
-# when what it compiles against or links has changed.
+# when what it compiles against or links has changed. Go's linker hashes
+# compiled objects. An unused macro rebuilds the wrapper but can skip the link.
 pin_header = \
-	h="\#define ZEE_PIN_GEN \"$$key-$$(cat $(2) | shasum -a 256 | cut -c1-64)\""; \
+	h="static const char zee_pin_gen[] __attribute__((used)) = \"$$key-$$(cat $(2) | shasum -a 256 | cut -c1-64)\";"; \
 	[ "$$(cat $(1)/pin_gen.h 2>/dev/null)" = "$$h" ] || echo "$$h" > $(1)/pin_gen.h
 
 # zee-settings is the settings window the tray's Settings… opens; zee looks
@@ -312,12 +319,13 @@ parakeet-lib:
 	  fi; \
 	fi; \
 	tc=$$({ $(toolchain_id); } | shasum -a 256 | cut -c1-64); \
-	key=$$({ echo parakeet $(GGML_BASE) $(PARAKEET_BASE) $$tc; echo '$(PARAKEET_CMAKE)'; \
-	  $(call src_diff,$(PARAKEET_DIR)); $(call src_diff,$(GGML_DIR)); } | shasum -a 256 | cut -c1-64); \
+	key="parakeet $$tc $(PARAKEET_CMAKE)"; \
 	pin="$(PARAKEET_BASE) $(GGML_BASE) $$tc"; \
-	$(call lib_cached,parakeet,$(PARAKEET_DIR) $(GGML_DIR),$(PARAKEET_BUILD),$(PARAKEET_OUT),$(PARAKEET_CFG),cmake --build $(PARAKEET_BUILD) -j,$(PARAKEET_INSTALL)); \
-	{ echo $$tc; cat $(GGML_PREFIX)/include/*.h $(GGML_PREFIX)/lib/cmake/ggml/*.cmake; } | shasum -a 256 | cut -c1-64 > $(GGML_ID); \
-	$(call pin_header,internal/parakeet,$(PARAKEET_LIB) $(GGML_LINKED) $(PARAKEET_DIR)/include/*.h)
+	$(call lib_cached,parakeet,$(PARAKEET_DIR) $(GGML_DIR),$(PARAKEET_BUILD),$(PARAKEET_OUT),$(PARAKEET_CFG),cmake --build $(PARAKEET_BUILD),$(PARAKEET_INSTALL)); \
+	(set -o pipefail; cd "$(GGML_PREFIX)" && \
+	  { echo "$$tc"; shasum -a 256 include/*.h lib/cmake/ggml/*.cmake; } | shasum -a 256 | cut -c1-64) > $(GGML_ID) || \
+	  { echo "==> cannot fingerprint ggml, bypassing dependent archive caches"; rm -f $(GGML_ID) || exit 1; }; \
+	$(call pin_header,internal/parakeet,$(PARAKEET_LIB) $(GGML_LINKED) $(PARAKEET_DIR)/include/*.h $(PARAKEET_DIR)/src/*.hpp)
 
 # Build libwhisper.a against the ggml parakeet just installed, instead of the
 # copy whisper vendors. Two copies would mean duplicate ggml symbols at the cgo
@@ -325,8 +333,8 @@ parakeet-lib:
 # linking parakeet's archives, which is silent memory corruption rather than an
 # error if the two ggml trees differ. -DWHISPER_USE_SYSTEM_GGML=ON + the prefix is what prevents both.
 # Only the whisper target is built: whisper.cpp also defines a parakeet library
-# zee does not use. The key chains parakeet's (its stamp exists only when that
-# build is cached), so a ggml or toolchain change moves it too.
+# zee does not use. Whisper and llama depend on the installed ggml headers,
+# CMake package and toolchain. Parakeet-only edits leave those inputs unchanged.
 whisper-lib: parakeet-lib
 	@if [ "$(HOST)" != "darwin/arm64" ]; then exit 0; fi; \
 	if [ ! -f $(WHISPER_DIR)/CMakeLists.txt ]; then \
@@ -361,12 +369,10 @@ whisper-lib: parakeet-lib
 	    git -C $(WHISPER_DIR) apply $$pats || exit 1; \
 	  fi; \
 	fi; \
-	pkey=$$(cat $(PARAKEET_BUILD)/.zee-cache-key 2>/dev/null); key=; \
-	if [ -n "$$pkey" ]; then \
-	  key=$$({ echo whisper $$pkey $(WHISPER_BASE); echo '$(WHISPER_CMAKE)'; $(call src_diff,$(WHISPER_DIR)); } | shasum -a 256 | cut -c1-64); \
-	fi; \
-	pin="$(WHISPER_BASE) $$(cat $(GGML_ID))"; \
-	$(call lib_cached,whisper,$(WHISPER_DIR),$(WHISPER_DIR)/build-release,src/libwhisper.a,$(WHISPER_CFG),cmake --build $(WHISPER_DIR)/build-release --target whisper -j,); \
+	ggml=$$(cat $(GGML_ID) 2>/dev/null) || ggml=; \
+	key=$${ggml:+"whisper $$ggml $(WHISPER_CMAKE)"}; \
+	pin="$(WHISPER_BASE) $$ggml"; \
+	$(call lib_cached,whisper,$(WHISPER_DIR),$(WHISPER_DIR)/build-release,src/libwhisper.a,$(WHISPER_CFG),cmake --build $(WHISPER_DIR)/build-release --target whisper,); \
 	$(call pin_header,internal/whisper,$(WHISPER_LIB) $(GGML_LINKED) $(WHISPER_DIR)/include/*.h $(GGML_PREFIX)/include/*.h)
 
 # Build libllama.a against the ggml parakeet installed, like whisper-lib: one
@@ -389,12 +395,10 @@ llama-lib: parakeet-lib
 	  exit 1; \
 	fi; \
 	$(call ggml_tree_check,$(LLAMA_DIR),$(LLAMA_BASE)); \
-	pkey=$$(cat $(PARAKEET_BUILD)/.zee-cache-key 2>/dev/null); key=; \
-	if [ -n "$$pkey" ]; then \
-	  key=$$({ echo llama $$pkey $(LLAMA_BASE); echo '$(LLAMA_CMAKE)'; $(call src_diff,$(LLAMA_DIR)); } | shasum -a 256 | cut -c1-64); \
-	fi; \
-	pin="$(LLAMA_BASE) $$(cat $(GGML_ID))"; \
-	$(call lib_cached,llama,$(LLAMA_DIR),$(LLAMA_DIR)/build-release,src/libllama.a,$(LLAMA_CFG),cmake --build $(LLAMA_DIR)/build-release --target llama -j,); \
+	ggml=$$(cat $(GGML_ID) 2>/dev/null) || ggml=; \
+	key=$${ggml:+"llama $$ggml $(LLAMA_CMAKE)"}; \
+	pin="$(LLAMA_BASE) $$ggml"; \
+	$(call lib_cached,llama,$(LLAMA_DIR),$(LLAMA_DIR)/build-release,src/libllama.a,$(LLAMA_CFG),cmake --build $(LLAMA_DIR)/build-release --target llama,); \
 	$(call pin_header,internal/llama,$(LLAMA_LIB) $(GGML_LINKED) $(LLAMA_DIR)/include/*.h $(GGML_PREFIX)/include/*.h)
 
 build-linux-amd64:
@@ -409,7 +413,7 @@ test: libs
 ifeq ($(HOST),darwin/arm64)
 test: test-whisper-encoder-attention
 
-test-whisper-encoder-attention: whisper-lib
+test-whisper-encoder-attention: libs
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	$(CXX) -std=c++17 -O2 -mmacosx-version-min=$(MACOS_MIN) -DWHISPER_VERSION='"test"' \
 		-I"$(WHISPER_DIR)/src" -I"$(WHISPER_DIR)/include" -I"$(GGML_PREFIX)/include" \
@@ -560,10 +564,10 @@ release:
 
 # Standalone first-run rehearsal. Launch it again from Finder for a fresh run.
 .PHONY: setup-test
-setup-test: whisper-lib llama-lib icns download-models
+setup-test: libs icns download-models
 	$(CGO_ENV) bash packaging/setup-test.sh
 
 # Same disposable identity, no production downloads, swaps or permission changes.
 .PHONY: update-test
-update-test: whisper-lib llama-lib icns download-models
+update-test: libs icns download-models
 	$(CGO_ENV) bash packaging/setup-test.sh --update-preview

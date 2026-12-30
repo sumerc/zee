@@ -1,8 +1,10 @@
 package whisper_test
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -120,10 +122,45 @@ func TestCgoPins(t *testing.T) {
 			if lib, ok := strings.CutPrefix(line, "#cgo LDFLAGS: ${SRCDIR}/../../"); ok && strings.HasSuffix(lib, ".a") && !hashed[lib] {
 				t.Errorf("%s links %s, which make's pin_header does not hash into pin_gen.h", c.file, lib)
 			}
-			if dir, ok := strings.CutPrefix(line, "#cgo CFLAGS: -I${SRCDIR}/../../"); ok && !hashed[dir+"/*.h"] {
-				t.Errorf("%s compiles against %s/, whose headers make's pin_header does not hash into pin_gen.h", c.file, dir)
+			glob := "/*.h"
+			if strings.HasPrefix(line, "#cgo CXXFLAGS:") {
+				glob = "/*.hpp"
+			} else if !strings.HasPrefix(line, "#cgo CFLAGS:") {
+				continue
+			}
+			for _, flag := range strings.Fields(line) {
+				if dir, ok := strings.CutPrefix(flag, "-I${SRCDIR}/../../"); ok && !hashed[dir+glob] {
+					t.Errorf("%s compiles against %s, missing from pin_header", c.file, dir+glob)
+				}
 			}
 		}
+	}
+}
+
+// An unused macro can change the cgo build ID without changing the object
+// Go links. The running test binary must contain the current Whisper pin.
+func TestLinkedWhisperPin(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("Whisper is built on Apple Silicon only")
+	}
+	header, err := os.ReadFile("pin_gen.h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := bytes.Split(header, []byte{'"'})
+	if len(parts) != 3 || len(parts[1]) < 64 {
+		t.Fatalf("invalid pin_gen.h: %s", header)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, parts[1]) {
+		t.Fatal("Whisper pin missing from the linked test binary")
 	}
 }
 
