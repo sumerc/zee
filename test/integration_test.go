@@ -4,6 +4,7 @@ package test_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -549,6 +550,43 @@ func tokenOverlap(got, want string) float64 {
 	return float64(hits) / float64(len(w))
 }
 
+// An obsolete command must never fall through to starting the tray.
+func TestRemovedSubcommands(t *testing.T) {
+	t.Setenv("ZEE_CONFIG_DIR", t.TempDir())
+	t.Setenv("ZEE_LOG_PATH", t.TempDir())
+	for _, arg := range []string{"setup", "-setup", "update", "doctor"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cmd := exec.CommandContext(ctx, testBinary, arg)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 {
+			t.Errorf("%s: expected usage error, got %v %s", arg, err, out)
+		}
+	}
+}
+
+func TestMissingTinyASRStopsBeforeAutoSelection(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"provider":"tinyasr","model":"tinyasr"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// New would select this fake on fallback, without contacting a network service.
+	t.Setenv("ZEE_FAKE_TEXT", "wrong provider")
+	t.Setenv("ZEE_CONFIG_DIR", dir)
+	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
+	t.Setenv("ZEE_LOG_PATH", t.TempDir())
+	t.Setenv("ZEE_NO_DIALOGS", "1")
+	cmd := exec.Command(testBinary, "-transcribe", "data/en.wav")
+	out, err := cmd.CombinedOutput()
+	want := "TinyASR is unavailable"
+	if _, ok := localmodel.ByID(localmodel.IDTinyASR); ok {
+		want = "Download Local (TinyASR) in Settings"
+	}
+	if err == nil || !bytes.Contains(out, []byte(want)) {
+		t.Fatalf("expected missing TinyASR error, got %v: %s", err, out)
+	}
+}
+
 func TestLocalModels(t *testing.T) {
 	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		t.Skip("local transcription is darwin/arm64 only")
@@ -559,6 +597,32 @@ func TestLocalModels(t *testing.T) {
 	t.Run("english-110m", func(t *testing.T) {
 		got := transcribeFiles(t, localmodel.ID110mEN, "en", "data/en.wav")
 		assertTranscript(t, got[0], wantEN)
+	})
+
+	t.Run("v3-without-default", func(t *testing.T) {
+		m, ok := localmodel.ByID(localmodel.IDV3Multi)
+		if !ok {
+			t.Fatal("missing Parakeet v3")
+		}
+		if os.Getenv("ZEE_MODELS_DIR") == "" {
+			t.Setenv("ZEE_MODELS_DIR", localModelsDir(t))
+		}
+		if !localmodel.Present(m) {
+			t.Skip("optional Parakeet v3 pack not installed")
+		}
+		dir := t.TempDir()
+		if err := os.Symlink(localmodel.Path(m), filepath.Join(dir, m.Filename)); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("ZEE_MODELS_DIR", dir)
+		t.Setenv("ZEE_CONFIG_DIR", t.TempDir())
+		cmd := exec.Command(testBinary, "-logpath", t.TempDir(), "-provider", m.Engine,
+			"-model", m.ID, "-no-hints", "-transcribe", "data/en.wav")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertTranscript(t, string(out), wantEN)
 	})
 
 	// One process, one whisper load, three languages (auto-detect). Whisper took
@@ -594,6 +658,37 @@ func TestLocalModelDiagnostics(t *testing.T) {
 	for _, marker := range []string{"transcription", "provider=" + m.Engine, "inference_ms", "rss_mb", "audio_s"} {
 		if !strings.Contains(diag, marker) {
 			t.Errorf("diagnostics missing %q marker\n--- diagnostics ---\n%s", marker, diag)
+		}
+	}
+}
+
+func TestMissingLocalModelCannotUseCloud(t *testing.T) {
+	t.Setenv("ZEE_FAKE_TEXT", "wrong provider")
+	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
+	t.Setenv("ZEE_LOG_PATH", t.TempDir())
+	for _, tc := range []struct {
+		provider, model string
+		flags           []string
+		want            string
+	}{
+		{"parakeet", localmodel.ID110mEN, nil, "parakeet-110m-en is unavailable"},
+		{"deepgram", "nova-3", []string{"-model", "tinyasr"}, "tinyasr is unavailable"},
+		{"deepgram", "nova-3", []string{"-model", "tinyasr", "-provider", "deepgram"}, "requires provider"},
+	} {
+		dir := t.TempDir()
+		t.Setenv("ZEE_CONFIG_DIR", dir)
+		cfg, _ := json.Marshal(map[string]string{"provider": tc.provider, "model": tc.model})
+		if err := os.WriteFile(filepath.Join(dir, "config.json"), cfg, 0600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		// A regular file cannot serve as a log directory. A graphical
+		// warning here would block the expected headless exit.
+		cmd := exec.CommandContext(ctx, testBinary, append(tc.flags, "-logpath", filepath.Join(dir, "config.json"), "-transcribe", "data/en.wav")...)
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 || !strings.Contains(strings.ToLower(string(out)), tc.want) || !strings.Contains(string(out), "Diagnostic logging is unavailable") {
+			t.Fatalf("%s %v: %v %s", tc.provider, tc.flags, err, out)
 		}
 	}
 }

@@ -31,7 +31,7 @@
     <td width="50%" valign="top">
       <a href="docs/images/transcribe.png"><img src="docs/images/transcribe.png" alt="Whisper selected in the list of local and cloud speech models"></a><br>
       <strong>Transcribe</strong><br>
-      Choose Whisper to detect your language automatically.
+      Choose Whisper and Auto-detect for multilingual dictation.
     </td>
     <td width="50%" valign="top">
       <a href="docs/images/post-processing.png"><img src="docs/images/post-processing.png" alt="Gemma automatically uses different profiles for Slack and Mail"></a><br>
@@ -55,14 +55,14 @@
 
 ## Highlights
 
-- **Offline, on-device** — fully local on Apple Silicon, **no API key, no network**, from the first launch. Two Metal-accelerated engines: **Parakeet** for fast English, **Whisper** large-v3 turbo for **~99** languages with auto-detect.
+- **Offline, on-device** — fully local on Apple Silicon, **no API key, no network**, from the first launch. **Parakeet** and **Whisper** use Metal. Optional **TinyASR** uses the CPU to transcribe English and Turkish.
 - **Two recording modes** — hold the hotkey to talk, or tap once to start and again to stop.
 - **Real-time streaming** — with a streaming model (Deepgram Nova-3), words appear and paste as you speak.
 - **Sub-second fast** — under **~500 ms** from key release to clipboard, for most models, cloud ones included.
 - **Auto-paste** — the transcript pastes into the focused window.
 - **Post-processing** — optionally clean up or tighten each transcript before it pastes, with a profile per app. Runs on-device with **Gemma 4 E2B**, or through Groq, OpenAI or your own command. Off by default.
 - **Silence detection** — VAD warns when nothing is heard.
-- **Providers, switchable at runtime** — local Parakeet and Whisper, plus Groq, OpenAI, Mistral, ElevenLabs and Deepgram, all from the settings window.
+- **Providers, switchable at runtime** — local Parakeet, Whisper and TinyASR, plus Groq, OpenAI, Mistral, ElevenLabs and Deepgram, all from the settings window.
 - **Cross-platform** — minimal dependencies, pure Go where possible.
   - [x] macOS (Apple Silicon)
   - [ ] Linux — planned
@@ -101,13 +101,25 @@ Closed Setup early? Choose **Resume Setup…** from the menu bar.
 
 ### Local models
 
-The DMG includes both speech models. You can dictate offline immediately
+The DMG includes two speech models. You can dictate offline immediately
 without an account, an API key or a separate model download.
 
 | Included model | Best for |
 | --- | --- |
-| **Whisper large-v3 turbo** (default) | Automatic language detection across 99 languages |
-| **Parakeet 110M** | Fast English dictation |
+| **Parakeet 110M** (default) | Fast English dictation |
+| **Whisper large-v3 turbo** | Automatic language detection across 99 languages |
+
+Setup tests your microphone with Whisper. New profiles start dictating with
+Parakeet. Upgrades keep your model selection.
+
+For English and Turkish, download **TinyASR** once in **Settings → Transcribe**.
+Select it after the download finishes. You can force English or Turkish or
+leave it on Auto. All recognition runs locally.
+
+TinyASR Auto uses TinyLID to choose one language per recording. If the
+transcript is empty, it tries the other language once. Release the shortcut
+and start a new recording when you switch languages. Otherwise Zee can
+miss part of the sentence.
 
 Switch models in **Settings → Transcribe**. All other models are optional.
 Download **Parakeet v3** there for multilingual dictation or **Gemma 4 E2B**

@@ -1,7 +1,6 @@
 package hotkey
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +28,7 @@ func TestComboIsZero(t *testing.T) {
 	}
 }
 
-func TestFakeRebindAndCapture(t *testing.T) {
+func TestFakeRebind(t *testing.T) {
 	hk := NewFake()
 
 	// Rebind requires a modifier.
@@ -44,15 +43,6 @@ func TestFakeRebindAndCapture(t *testing.T) {
 		t.Fatalf("Current() = %q, want %q", hk.Current().Label, want.Label)
 	}
 
-	// Capture returns canceled when nothing is scripted, the chord otherwise.
-	if _, err := hk.Capture(nil); !errors.Is(err, ErrCaptureCanceled) {
-		t.Fatalf("empty capture should be canceled, got %v", err)
-	}
-	hk.NextCapture = want
-	got, err := hk.Capture(nil)
-	if err != nil || got.Label != want.Label {
-		t.Fatalf("Capture = (%v, %v), want (%q, nil)", got, err, want.Label)
-	}
 }
 
 func TestComboEqual(t *testing.T) {

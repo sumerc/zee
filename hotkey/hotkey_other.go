@@ -129,10 +129,6 @@ func (h *xHotkey) Current() Combo {
 	return h.combo
 }
 
-func (h *xHotkey) Capture(cancel <-chan struct{}) (Combo, error) {
-	return captureChord(cancel)
-}
-
 func (h *xHotkey) Unregister() {
 	h.mu.Lock()
 	defer h.mu.Unlock()

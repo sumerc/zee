@@ -12,7 +12,7 @@ import (
 )
 
 // logDetectedLanguage records what auto-detect chose, for engines that detect
-// at all (whisper; parakeet's models are fixed-language and report nothing).
+// at all (Whisper and TinyASR; Parakeet's models are fixed-language and report nothing).
 //
 // It is a bare diagnostic, deliberately: a mis-detection produces a fluent
 // transcript in the wrong language, which looks like a transcription bug rather
@@ -33,6 +33,9 @@ func transcriptLang(e localEngine, forced string) string {
 	if forced != "" {
 		return forced
 	}
+	if f, ok := e.(interface{ fallbackLanguage() string }); ok && f.fallbackLanguage() != "" {
+		return f.fallbackLanguage()
+	}
 	if d, ok := e.(languageDetector); ok {
 		lang, _ := d.LastDetection()
 		return lang
@@ -50,6 +53,9 @@ func logDetectedLanguage(e localEngine) {
 		return // language was forced; nothing was detected
 	}
 	log.Info(fmt.Sprintf("lang_detect lang=%s p=%.4f", lang, p))
+	if used := transcriptLang(e, ""); used != lang {
+		log.Info(fmt.Sprintf("lang_retry lang=%s", used))
+	}
 }
 
 // localSession buffers raw S16LE PCM during recording, then runs one batch

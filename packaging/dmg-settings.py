@@ -1,6 +1,6 @@
 # Loaded by dmgbuild. Coordinates are in points on installer.png.
 # Finder draws both draggable items. Only the arrow and caption are artwork.
-format = "UDZO"
+format = "ULMO"
 files = [defines["app"]]
 symlinks = {"Applications": "/Applications"}
 background = defines["background"]

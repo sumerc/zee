@@ -207,6 +207,15 @@ func Apply(s *config.Settings, c Change) error {
 
 // check rejects an edit that config.json or credentials.json must not hold.
 func check(s config.Settings, c Change) error {
+	if c.Language != nil {
+		provider := s.Provider
+		if c.Provider != nil {
+			provider = *c.Provider
+		}
+		if provider == "tinyasr" && *c.Language != "" && *c.Language != "tr" && *c.Language != "en" {
+			return fmt.Errorf("TinyASR supports Auto, English and Turkish.")
+		}
+	}
 	if k := c.Key; k != nil {
 		if !slices.ContainsFunc(transcriber.Providers(), func(p transcriber.ProviderInfo) bool { return p.Name == k.Provider && !p.Local }) {
 			return fmt.Errorf("No cloud provider named %q.", k.Provider)
@@ -345,7 +354,11 @@ func apply(s *config.Settings, c Change) {
 	set(&s.Device, c.Device)
 	set(&s.Provider, c.Provider)
 	set(&s.Model, c.Model)
-	set(&s.Language, c.Language)
+	if s.Provider == "tinyasr" {
+		set(&s.TinyASRLanguage, c.Language)
+	} else {
+		set(&s.Language, c.Language)
+	}
 	set(&pt.Active, c.PostActive)
 	set(&pt.Provider, c.PostProvider)
 	set(&pt.Model, c.PostModel)

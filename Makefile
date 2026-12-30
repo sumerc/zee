@@ -29,6 +29,7 @@ PARAKEET_PATCHES := patches/parakeet.cpp
 # moves this line. It is here, not only in the gitlink, so the cgo cache key
 # below and TestCgoPins read every pin from this file.
 PARAKEET_BASE := 01abde80dd018570f7590bf59fcb46a495e8c0c2
+TINYASR_BASE := c2e03f26442ab2e4b9e14c3919a85eede2f86d84
 WHISPER_DIR  := third_party/whisper.cpp
 WHISPER_LIB   := $(WHISPER_DIR)/build-release/src/libwhisper.a
 # In-tree patches applied to the pinned whisper.cpp checkout before it builds.
@@ -215,9 +216,18 @@ pin_header = \
 # for it next to its own binary. Both link in parallel. Dev builds are stripped
 # like release builds (-s -w); DEBUG=1 keeps the DWARF a debugger needs.
 GO_LDFLAGS := -X main.version=$(VERSION)$(if $(DEBUG),, -s -w)
-build: libs download-models
-	$(CGO_ENV) go build -ldflags="$(GO_LDFLAGS)" -o zee & zee=$$!; \
-	$(CGO_ENV) go build -tags production -ldflags="$(GO_LDFLAGS)" -o zee-settings ./cmd/zee-settings; s=$$?; \
+# Only the packaged app needs the optional Rust runtime.
+.PHONY: app-build tinyasr-lib
+tinyasr-lib:
+	packaging/tinyasr.sh
+	@key=$(TINYASR_BASE); $(call pin_header,transcriber,models/tinyasr/libtinyasr.a models/tinyasr/*.h)
+
+app-build: tinyasr-lib
+app-build: GO_LDFLAGS = -s -w -extldflags=-Wl,-dead_strip -X main.version=$(VERSION)
+app-build: APP_TAGS = tinyasr
+build app-build: libs download-models
+	$(CGO_ENV) go build -tags "$(APP_TAGS)" -ldflags="$(GO_LDFLAGS)" -o zee & zee=$$!; \
+	$(CGO_ENV) go build -tags "production $(APP_TAGS)" -ldflags="$(GO_LDFLAGS)" -o zee-settings ./cmd/zee-settings; s=$$?; \
 	wait $$zee && exit $$s
 
 # The engine archives every cgo build links. whisper-lib and llama-lib each
@@ -483,7 +493,7 @@ test-integration: libs
 icns:
 	packaging/mkicns.sh packaging/appicon.png
 
-app: build icns
+app: app-build icns
 	packaging/mkdmg.sh zee $(VERSION) Zee-$(VERSION).dmg
 
 # Exercise the packaged release in isolation. Use a valid version even from

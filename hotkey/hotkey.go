@@ -11,7 +11,7 @@ import (
 	"zee/log"
 )
 
-// captureTimeout bounds how long Capture waits for the user to press a chord.
+// captureTimeout bounds how long CaptureLocal waits for the user to press a chord.
 const captureTimeout = 20 * time.Second
 
 // DefaultLongPress separates the two press styles: held longer = push-to-talk
@@ -19,9 +19,7 @@ const captureTimeout = 20 * time.Second
 const DefaultLongPress = 350 * time.Millisecond
 
 // LongPress is the effective threshold: DefaultLongPress unless overridden by
-// ZEE_LONGPRESS_DURATION (a Go duration, e.g. "500ms"). Every caller must use
-// this rather than the constant — `zee doctor` claims to exercise "the app's
-// own press semantics", which is only true if it reads the same override.
+// ZEE_LONGPRESS_DURATION (a Go duration, e.g. "500ms").
 func LongPress() time.Duration {
 	v := os.Getenv("ZEE_LONGPRESS_DURATION")
 	if v == "" {
@@ -35,30 +33,11 @@ func LongPress() time.Duration {
 	return d
 }
 
-// AwaitRecord waits (up to timeout) for the combo to start a recording and
-// returns a stop channel driven by WaitStop — the exact press semantics of
-// the app's record loop, packaged for callers with no session machinery
-// (`zee doctor`). fired is false when the combo never came.
-func AwaitRecord(hk Hotkey, longPress, timeout time.Duration) (stop <-chan struct{}, fired bool) {
-	select {
-	case <-hk.Keydown():
-	case <-time.After(timeout):
-		return nil, false
-	}
-	stopCh := make(chan struct{})
-	go func() {
-		WaitStop(hk, longPress, nil, nil)
-		close(stopCh)
-	}()
-	return stopCh, true
-}
-
 // WaitStop implements zee's press semantics after a recording started on
 // keydown, blocking until it should stop: a press held longer than longPress
 // records until release; a shorter tap switches to toggle mode, where the
 // next tap stops. onToggle (optional) runs the moment toggle mode is entered
-// (the app uses it to arm silence auto-close). Shared by the main record loop
-// and `zee doctor`, so both behave identically.
+// (the app uses it to arm silence auto-close).
 //
 // ended (optional; nil never fires) closes when the recording stops some other
 // way — silence auto-close, the tray, an error. Toggle mode then returns at
@@ -110,8 +89,7 @@ func waitStop(hk Hotkey, longPress time.Duration, ended <-chan struct{}, onToggl
 }
 
 // Hotkey is a global push-to-talk hotkey. Rebind swaps the active combination
-// at runtime (keeping the same Keydown/Keyup channels), and Capture records the
-// next chord the user presses so the combination can be user-configured.
+// at runtime (keeping the same Keydown/Keyup channels).
 type Hotkey interface {
 	Register() error
 	Unregister()
@@ -119,10 +97,6 @@ type Hotkey interface {
 	Keyup() <-chan struct{}
 	Rebind(c Combo) error
 	Current() Combo
-	// Capture records the next modifier+key chord the user presses and returns
-	// it as a Combo. It returns ErrCaptureCanceled if the user presses Escape
-	// (with no modifier) or cancel is closed, and on timeout.
-	Capture(cancel <-chan struct{}) (Combo, error)
 }
 
 // Combo is a hotkey combination: one or more modifiers plus a key. Key is the
@@ -198,7 +172,7 @@ func Presets() []Combo {
 
 // Display renders the combo for humans as "⌃ + ⇧ + Space": the compact Label
 // ("⌃⇧Space") is split into its modifier symbols and key, joined with " + ".
-// Used everywhere a combo is shown (tray, setup/doctor prose).
+// Used everywhere a combo is shown (tray and settings).
 func (c Combo) Display() string {
 	var parts []string
 	rest := c.Label
@@ -216,7 +190,7 @@ func (c Combo) Display() string {
 	return strings.Join(parts, " + ")
 }
 
-// ErrCaptureCanceled is returned by Capture when the user cancels (Escape /
+// ErrCaptureCanceled is returned by CaptureLocal when the user cancels (Escape /
 // cancel signal) or no chord is recorded before the timeout.
 var ErrCaptureCanceled = errors.New("hotkey capture canceled")
 

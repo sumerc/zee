@@ -4,10 +4,6 @@ type FakeHotkey struct {
 	keydown chan struct{}
 	keyup   chan struct{}
 	combo   Combo
-
-	// NextCapture is returned by the next Capture call (tests set this to script
-	// a recorded chord). If zero, Capture returns ErrCaptureCanceled.
-	NextCapture Combo
 }
 
 func NewFake() *FakeHotkey {
@@ -30,13 +26,6 @@ func (f *FakeHotkey) Rebind(c Combo) error {
 	}
 	f.combo = c
 	return nil
-}
-
-func (f *FakeHotkey) Capture(cancel <-chan struct{}) (Combo, error) {
-	if f.NextCapture.IsZero() {
-		return Combo{}, ErrCaptureCanceled
-	}
-	return f.NextCapture, nil
 }
 
 func (f *FakeHotkey) SimKeydown() { f.keydown <- struct{}{} }

@@ -137,6 +137,7 @@ type state struct {
 }
 
 var localNotes = map[string]string{
+	localmodel.IDTinyASR:   "English + Turkish · Auto",
 	localmodel.ID110mEN:    "English · fastest",
 	localmodel.IDV3Multi:   "Multilingual · 25 languages",
 	localmodel.IDWhisperQ5: "Multilingual · 99 languages",
@@ -255,6 +256,9 @@ func current() state {
 			var partial int64
 			if p.Status != nil {
 				ms := p.Status(m.ID)
+				if p.Local && !ms.Ready && !ms.Downloadable {
+					continue
+				}
 				if ms.Downloadable {
 					size = ms.Detail
 					if lm, ok := localmodel.ByID(m.ID); ok {
@@ -292,6 +296,12 @@ func current() state {
 		st.Profiles = append(st.Profiles, profile{n, p.Description, p.Prompt, p.Color, p.Applications})
 	}
 	applyPins(&st)
+	if _, pinned := pins["language"]; !pinned {
+		st.Language = s.LanguageFor(st.Provider)
+	}
+	if m, ok := localmodel.ByID(st.Model); ok && m.Engine == st.Provider {
+		st.Model = m.ID
+	}
 	return st
 }
 
@@ -803,7 +813,7 @@ func main() {
 			// Refresh only a hidden window, whose settings may be old. A
 			// visible one is not refreshed: render() rebuilds every field and
 			// would drop text the user typed but has not saved (an API key).
-			// It shows a change made outside it (zee setup) after it is
+			// It shows a change made while it was hidden after it is
 			// closed and opened again.
 			wasVisible := win.IsVisible()
 			if updateMode {

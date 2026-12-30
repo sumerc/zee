@@ -253,20 +253,26 @@ func cloudProvider(name, label string, models []ModelInfo, hints bool, mk func(s
 	}
 }
 
+// Optional local engines are compiled only in builds that link their runtime.
+var optionalProviders []ProviderInfo
+
 func Providers() []ProviderInfo {
-	return []ProviderInfo{
+	providers := []ProviderInfo{
 		// Local is first so it's the default on a fresh machine even when cloud
 		// keys are set; cloud is opt-in via the tray (the choice persists).
 		// Parakeet leads Whisper: it is the English fast path (4–9× faster) and
 		// the startup default, with Whisper the multilingual option next to it.
 		parakeetProvider(),
 		whisperProvider(),
+	}
+	providers = append(providers, optionalProviders...)
+	return append(providers,
 		cloudProvider("deepgram", "Deepgram", DeepgramModels, true, func(k string) Transcriber { return NewDeepgram(k) }),
 		cloudProvider("openai", "OpenAI", OpenAIModels, true, func(k string) Transcriber { return NewOpenAI(k) }),
 		cloudProvider("groq", "Groq", GroqModels, false, func(k string) Transcriber { return NewGroq(k) }), // whisper: no hints, see Groq.Transcribe
 		cloudProvider("mistral", "Mistral", MistralModels, true, func(k string) Transcriber { return NewMistral(k) }),
 		cloudProvider("elevenlabs", "ElevenLabs", ElevenLabsModels, true, func(k string) Transcriber { return NewElevenLabs(k) }),
-	}
+	)
 }
 
 // New returns the default transcriber: the local model when available (even if
@@ -286,5 +292,5 @@ func New() (Transcriber, error) {
 		}
 	}
 
-	return nil, fmt.Errorf("no transcriber available: run `zee -setup` to add a cloud provider API key (or install on Apple Silicon to run offline)")
+	return nil, fmt.Errorf("no transcriber available: open the complete Zee app on Apple Silicon for offline dictation or configure a provider in Settings")
 }

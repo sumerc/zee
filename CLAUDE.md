@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Rules
 - **CHANGELOG.md** — do not touch it. It is written only at release time, by hand. Never add an entry for a fix, a feature, or anything else during normal work.
 - **No performance numbers in code comments** — they are machine-specific and go stale silently. Say *what* is slow and *why* ("-play blocks while it starts the audio hardware"). If a number really must appear in a comment, name the machine with it (e.g. "~47 ms on an M5 Pro").
-- **config.json is zee's state, not a user file** — zee (for its settings window, tray → Settings…) and `zee setup` write it. Anything caused by editing it by hand (lost edits, invalid values) is the user's responsibility: not a bug, no code, no review finding. Only exception: if it does not load at startup, zee never writes its defaults over it, so the user's settings survive.
+- **config.json is zee's state, not a user file** — zee (for its settings window, tray → Settings…) and the first-run window write it. Anything caused by editing it by hand (lost edits, invalid values) is the user's responsibility: not a bug, no code, no review finding. Only exception: if it does not load at startup, zee never writes its defaults over it, so the user's settings survive.
 - **Clean package interface** — every package must expose a single, platform-neutral interface describing *what it provides*, defined once (typically in `<pkg>.go`). Public API, shared types, and guard logic live there; platform/provider files (build-tag variants) only implement the backend hooks. Never duplicate the public API across build-tag files (see `audio/`: `audio.go` owns the capture interface plus `PlayStart/PlayEnd/...`, platform files provide only the backends — `initSound`/`playOne` for playback, the malgo/pulse capture impls).
 
 ## Build & Run
@@ -79,9 +79,6 @@ overwriting. `BENCH_FILE=` overrides the destination.
 - `-format <mp3@16|mp3@64|flac>` - audio format (default: mp3@16)
 - `-lang <code>` - language code for transcription (default: en, also settable in the settings window)
 - `-device <name>` - use named microphone device (also settable in the settings window)
-- `zee setup` (or `-setup`) - interactive setup wizard: mic + live transcription test, hotkey capture + fire test, permissions, providers (multiple, each key live-tested), optional local post-transcribe (downloads its model)
-- `zee doctor` - zero-question health check: hold the configured hotkey, speak, release — verifies hotkey/mic/provider end to end with the saved config; exit code reflects health
-- `zee update` - download + verify the latest release, swap it into place, then re-run `zee setup` (macOS drops TCC grants when the ad-hoc-signed bundle changes; setup restores them). The tray's "Check for Updates" is notify-only
 - `-benchmark <wav>` - run benchmark instead of live recording
 - `-runs N` - benchmark iterations (default: 3)
 - `-logpath <path>` - log directory (default: `$ZEE_LOG_PATH` or OS-specific, use `./` for current directory)
@@ -109,7 +106,7 @@ Option+Space keydown → record audio → encode (mode-based) → API call → c
 - `hotkey/` - global hotkey registration (Option+Space) with platform-specific backends
 - `clipboard/` - platform-specific clipboard and paste operations (Cmd+V / Ctrl+V)
 - `audio/` - platform-specific audio I/O: capture (malgo on macOS, PulseAudio on Linux) and feedback-tone playback (`PlayStart/PlayEnd/...`); on macOS playback goes through AVAudioPlayer (fire-and-forget, in-memory WAV, no app-managed device), capture through one malgo context + a private device-lifecycle lock. Also owns the PCM format converters used across packages: `WAVToPCM` / `PCMToWAV` / `PCMToF32` (S16LE → the −1..1 float32 the local engine consumes)
-- `setup/` - interactive setup wizard (`zee setup`) and health check (`zee doctor`): providers + API keys, device, TCC permissions, hotkey capture + fire test, live mic/provider verification; absorbed the former `doctor/`
+- `setup/` - the first-run and permission repair UI. The mic check uses Whisper Auto. New profiles use Parakeet English for dictation.
 - `focus/` - the frontmost app (name + bundle ID, `NSWorkspace.frontmostApplication`, no permission); Auto post-transcribe picks a profile by it
 - `permissions/` - macOS TCC prompting (Microphone via AVFoundation, Accessibility via `AXIsProcessTrustedWithOptions`)
 - `internal/mp3/` - vendored shine-mp3 encoder (with mono fix)
@@ -160,14 +157,14 @@ Users install via the one-liner in README (`install.sh` fetches the DMG and veri
 
 ### Releasing a new local model (Parakeet GGUF)
 
-Models are hosted in an immutable, never-"latest" `models-vN` GitHub release, **separate** from app releases. GitHub caps a release file at 2 GiB, so a larger model (Gemma 4 E2B, 2.5 GB) is not uploaded: its entry sets `Source` to a Hugging Face URL pinned to a commit (`/resolve/<sha>/`), still verified by SHA256, and it stays `PreFetch: false`. `localmodel/localmodel.go` is the single source of truth (filenames, SHA256s, `PreFetch` flags); `localmodel/manifest.txt` is its generated, committed projection that `install.sh` reads from `main`. Nothing model-related is hardcoded in `install.sh`.
+Models are hosted in an immutable, never-"latest" `models-vN` GitHub release, **separate** from app releases. GitHub caps a release file at 2 GiB, so a larger model (Gemma 4 E2B, 2.5 GB) is not uploaded: its entry sets `Source` to a Hugging Face URL pinned to a commit (`/resolve/<sha>/`), still verified by SHA256, and it stays `PreFetch: false`. `localmodel/localmodel.go` is the single source of truth (filenames, SHA256s, `PreFetch` flags); `localmodel/manifest.txt` is its generated, committed projection for release checks. Legacy installers use a pinned manifest. Nothing model-related is hardcoded in `install.sh`.
 
 1. Produce the `.gguf` locally (parakeet.cpp conversion/quantization) into a folder, e.g. `./out`.
 2. Add/edit its entry in `localmodel.go` — `Filename`, `SHA256` (`shasum -a 256`), `SizeBytes` (`ls -l`), `Decoder`, `Multilingual`, `PreFetch`. Re-quantizing existing files → also bump `localmodel.Version` and `install.sh`'s `MODELS_TAG`.
 3. `make model-release MODELS_DIR=./out MODELS_TAG=models-vN` — regenerates `manifest.txt`, verifies the ggufs against the registry SHA256s, and uploads them with `--latest=false`.
 4. Commit `localmodel.go` + `localmodel/manifest.txt` (+ `install.sh` if `MODELS_TAG` changed). `TestManifestUpToDate` fails the build if the manifest is stale.
 
-`make manifest` regenerates the manifest alone. Dev builds pull prefetch models via `make download-models` (`localmodels download`). The CLI `cmd/localmodels` has exactly two verbs: `download` (dev) and `manifest` (release).
+`make manifest` regenerates the manifest alone. Dev builds pull prefetch models via `make download-models` (`localmodels download`). `cmd/localmodels` provides `download`, `bundle` and `manifest`. The DMG includes Parakeet and Whisper from the model cache and only the TinyASR runtime from `make tinyasr-lib`. TinyASR weights download through Settings.
 
 ## Packaging
 

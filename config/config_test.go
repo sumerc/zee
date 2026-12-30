@@ -241,3 +241,24 @@ func TestSaveWritesNote(t *testing.T) {
 		t.Errorf("config.json does not start with the note:\n%s", data)
 	}
 }
+
+func TestTurkishPreviewMigration(t *testing.T) {
+	SetDir(t.TempDir())
+	if err := os.WriteFile(SettingsPath(), []byte(`{"provider":"tinyasr","model":"tinyasr-tr","language":"tr"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	s := Get()
+	if s.Model != "tinyasr" || s.LanguageFor(s.Provider) != "tr" {
+		t.Fatal("preview lost Turkish")
+	}
+	s.TinyASRLanguage = ""
+	if err := Save(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(); err != nil || Get().TinyASRLanguage != "" {
+		t.Fatal("Auto did not survive migration")
+	}
+}

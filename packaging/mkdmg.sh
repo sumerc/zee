@@ -45,6 +45,9 @@ done
 
 (cd "$SCRIPT_DIR/.." && go run ./cmd/localmodels bundle "$APP")
 
+assets="$SCRIPT_DIR/../models/tinyasr"
+cp "$assets"/{TinyASR-LICENSE,Silero-LICENSE} "$APP/Contents/Resources/"
+
 # Nested code first: the bundle signature covers zee-settings only once it is
 # signed itself.
 codesign --force --sign - --identifier com.zee.app.settings "$APP/Contents/MacOS/zee-settings"

@@ -4,7 +4,6 @@ package hotkey
 
 /*
 #cgo darwin LDFLAGS: -framework Cocoa
-void startHotkeyCapture(void);
 void startLocalCapture(void);
 void stopHotkeyCapture(void);
 */
@@ -32,8 +31,7 @@ type rawChord struct {
 	canceled bool
 }
 
-// The CLI and the window run in different processes. Only one monitor can
-// own a process's callback at a time.
+// Only one window can own the capture callback at a time.
 var captureMu sync.Mutex
 var captureCh = make(chan rawChord, 1)
 
@@ -59,17 +57,8 @@ func trySend(c rawChord) {
 	}
 }
 
-func captureChord(cancel <-chan struct{}) (Combo, error) {
-	return capture(cancel, false)
-}
-
 // CaptureLocal consumes key events in the focused Setup or Settings window.
-// The terminal wizard still needs the global monitor to hear its terminal.
 func CaptureLocal(cancel <-chan struct{}) (Combo, error) {
-	return capture(cancel, true)
-}
-
-func capture(cancel <-chan struct{}, local bool) (Combo, error) {
 	if !captureMu.TryLock() {
 		return Combo{}, fmt.Errorf("a shortcut is already being recorded")
 	}
@@ -78,11 +67,7 @@ func capture(cancel <-chan struct{}, local bool) (Combo, error) {
 	case <-captureCh:
 	default:
 	}
-	if local {
-		C.startLocalCapture()
-	} else {
-		C.startHotkeyCapture()
-	}
+	C.startLocalCapture()
 	defer C.stopHotkeyCapture()
 
 	select {

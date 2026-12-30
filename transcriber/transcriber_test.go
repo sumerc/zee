@@ -31,7 +31,7 @@ func TestModelsAreEngineScoped(t *testing.T) {
 
 // TestNewErrorWhenNoProvider guards the message main.go surfaces verbatim: with
 // no key source resolving anything (and no local model), New()'s error must point
-// the user at `zee -setup` and mention the offline option.
+// the user at Settings and mention the offline option.
 func TestNewErrorWhenNoProvider(t *testing.T) {
 	// A developer's installed models would make New start a background load.
 	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
@@ -43,7 +43,7 @@ func TestNewErrorWhenNoProvider(t *testing.T) {
 	if err == nil {
 		t.Fatal("New() succeeded without a model or API key")
 	}
-	for _, want := range []string{"zee -setup", "offline"} {
+	for _, want := range []string{"Settings", "offline"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("New() error %q missing %q", err.Error(), want)
 		}

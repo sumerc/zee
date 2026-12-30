@@ -10,6 +10,7 @@ package localmodel
 
 import (
 	"cmp"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -45,6 +46,7 @@ const baseURL = "https://github.com/sumerc/zee/releases/download/models-" + Vers
 const (
 	EngineParakeet = "parakeet"
 	EngineWhisper  = "whisper"
+	EngineTinyASR  = "tinyasr"
 	// EngineLlama models are not speech models: they run the post-transcribe
 	// rewrite (posttranscribe, internal/llama) and stay out of the STT menus.
 	EngineLlama = "llama"
@@ -52,6 +54,7 @@ const (
 
 // Model IDs (stable; persisted in config.json and shown in the tray).
 const (
+	IDTinyASR   = "tinyasr"           // English and Turkish, optional download
 	ID110mEN    = "parakeet-110m-en"  // default, English-only, loaded at startup
 	IDWhisperQ5 = "whisper-turbo-q5"  // multilingual, pre-fetched
 	IDV3Multi   = "parakeet-v3-multi" // multilingual fast path, opt-in download
@@ -66,21 +69,24 @@ const (
 // dictation-length clips 8–17× faster than Whisper, which matters most on
 // M1-class machines. A config that migrated to Whisper meanwhile keeps Whisper.)
 var retiredIDs = map[string]string{
-	"parakeet-v2-en-large": ID110mEN, // English slot, retired in models-v2
+	"tinyasr-tr":           IDTinyASR, // original Turkish-only preview
+	"parakeet-v2-en-large": ID110mEN,  // English slot, retired in models-v2
 }
 
-// Model is one downloadable model file plus everything zee needs to load, route
-// to, and verify it.
+// Model describes one selectable download. A group has a single ID and
+// download size, with individual files verified and installed separately.
 type Model struct {
-	ID           string
-	Label        string
-	Engine       string // EngineParakeet | EngineWhisper | EngineLlama
-	Filename     string
-	SHA256       string
-	SizeBytes    int64
-	Decoder      int  // parakeet head: 0=default, 1=ctc, 2=tdt (ignored by whisper)
-	Multilingual bool // true => non-English supported; false => English-only
-	PreFetch     bool // included in the app bundle and fetched by make build
+	ID            string
+	Label         string
+	Engine        string // EngineParakeet | EngineWhisper | EngineTinyASR | EngineLlama
+	Filename      string
+	SHA256        string
+	SizeBytes     int64
+	Decoder       int     // parakeet head: 0=default, 1=ctc, 2=tdt (ignored by whisper)
+	Multilingual  bool    // true => non-English supported; false => English-only
+	PreFetch      bool    // included in the app bundle and fetched by make build
+	Files         []Model // individual downloads for a multi-file model
+	UnpackedBytes int64   // expected installed size for a gzip download
 	// Source is the full download URL of a model that is not in the models
 	// release: GitHub caps a release file at 2 GiB. It must name an immutable
 	// revision (a commit, not a branch), so SHA256 always matches.
@@ -90,7 +96,7 @@ type Model struct {
 // URL is where the gguf is hosted: Source, else the pinned models tag.
 func (m Model) URL() string { return cmp.Or(m.Source, baseURL+m.Filename) }
 
-// HumanSize renders the on-disk size as "1.4 GB" or "267 MB".
+// HumanSize renders the download size as "1.4 GB" or "267 MB".
 func (m Model) HumanSize() string {
 	if m.SizeBytes >= 1<<30 {
 		return fmt.Sprintf("%.1f GB", float64(m.SizeBytes)/(1<<30))
@@ -109,9 +115,10 @@ var models = []Model{
 		ID:        ID110mEN,
 		Label:     "Parakeet 110M",
 		Engine:    EngineParakeet,
-		Filename:  "tdt_ctc-110m-f16.gguf",
-		SHA256:    "7f9a6376edde6a74592ace48b2ebdc27a1ac972d0be9dfcc29e668d99381faf1",
-		SizeBytes: 267452544,
+		Filename:  "tdt_ctc-110m-q4_k.gguf",
+		SHA256:    "2d1d90edac07326b20a896440628c50323530cf28c7e7ca99d439bad1dee9abf",
+		SizeBytes: 131387520,
+		Source:    "https://huggingface.co/mudler/parakeet-cpp-gguf/resolve/07a08a3a405d20c5434b9a1442f6e6cf571f57ad/tdt_ctc-110m-q4_k.gguf",
 		Decoder:   2, // TDT head
 		PreFetch:  true,
 	},
@@ -162,6 +169,9 @@ func Manifest() string {
 	b.WriteString("# zee local model manifest — generated from localmodel.go (make manifest); do not edit by hand\n")
 	b.WriteString("# filename\tsha256\tprefetch\n")
 	for _, m := range models {
+		if len(m.Files) != 0 { // not a single release asset
+			continue
+		}
 		fmt.Fprintf(&b, "%s\t%s\t%t\n", m.Filename, m.SHA256, m.PreFetch)
 	}
 	return b.String()
@@ -309,12 +319,20 @@ func verifyCopy(path string, dst io.Writer, m Model) error {
 	return nil
 }
 
-// Present reports whether the model's gguf exists on disk at the right size.
+// Present checks the model and its companion files at their expected sizes.
 // (A size check is cheap and catches truncated/aborted downloads; the full
 // sha256 is verified at download time, not on every startup.)
 func Present(m Model) bool {
+	if len(m.Files) != 0 {
+		for _, f := range m.Files {
+			if !Present(f) {
+				return false
+			}
+		}
+		return true
+	}
 	fi, err := os.Stat(Path(m))
-	return err == nil && fi.Size() == m.SizeBytes
+	return err == nil && fi.Mode().IsRegular() && fi.Size() == cmp.Or(m.UnpackedBytes, m.SizeBytes)
 }
 
 // stallTimeout aborts a download when no bytes arrive for this long. A wedged
@@ -341,6 +359,9 @@ func removeOrphanParts(dir string, m Model) {
 	keep := map[string]bool{filepath.Base(partPath(m)): true}
 	for _, r := range models {
 		keep[filepath.Base(partPath(r))] = true
+		for _, f := range r.Files {
+			keep[filepath.Base(partPath(f))] = true
+		}
 	}
 	parts, _ := filepath.Glob(filepath.Join(dir, ".*.part"))
 	for _, p := range parts {
@@ -364,13 +385,27 @@ func removeOrphanParts(dir string, m Model) {
 // Partial is how many bytes of m a stopped download left on disk; 0 when
 // none.
 func Partial(m Model) int64 {
-	if fi, err := os.Stat(partPath(m)); err == nil && fi.Size() < m.SizeBytes {
+	if len(m.Files) != 0 {
+		var n int64
+		for _, f := range m.Files {
+			if Present(f) {
+				n += f.SizeBytes
+			} else {
+				n += Partial(f)
+			}
+		}
+		if n == m.SizeBytes && Present(m) {
+			return 0
+		}
+		return n
+	}
+	if fi, err := os.Stat(partPath(m)); err == nil && (fi.Size() < m.SizeBytes || m.UnpackedBytes > 0 && fi.Size() == m.SizeBytes) {
 		return fi.Size()
 	}
 	return 0
 }
 
-// Status is one download as the settings window and zee setup see it.
+// Status is one download as the settings window sees it.
 type Status struct {
 	Done  int64 // bytes of the model it has: what a stopped download left, then what came since
 	Total int64
@@ -496,14 +531,45 @@ func Download(m Model, progress func(fraction float64)) error {
 	}
 }
 
-// download streams m to its .part file, checks the sha256 of the whole file,
+// The UI sees one cancellable job. A retry reuses finished files as well
+// as the partial file left by the interrupted request.
+func download(ctx context.Context, m Model, got *atomic.Int64) error {
+	if len(m.Files) == 0 {
+		return downloadFile(ctx, m, got, 0)
+	}
+	var done int64
+	for _, f := range m.Files {
+		if Present(f) {
+			done += f.SizeBytes
+		}
+	}
+	for _, f := range m.Files {
+		if Present(f) {
+			continue
+		}
+		if err := downloadFile(ctx, f, got, done); err != nil {
+			return err
+		}
+		done += f.SizeBytes
+		got.Store(done)
+	}
+	return nil
+}
+
+// The overlap replaces existing bytes. An unpacked file temporarily coexists
+// with the complete download until its atomic rename.
+func (m Model) spaceNeeded(partBytes int64) int64 {
+	return max(0, m.SizeBytes-partBytes) + m.UnpackedBytes
+}
+
+// downloadFile streams m to its .part file, checks the sha256 of the whole file,
 // then renames it into place. A .part file that a stopped download left is
 // resumed with an HTTP Range request, from a little before its end; it is cut
 // to there only once the server answers, so a resume that fails (offline,
 // HTTP 5xx) keeps every byte. got follows the bytes the model has. The
 // transfer is cancelled if it stalls for stallTimeout; on ctx's cancel it
 // returns ctx's error, and the .part file stays.
-func download(parent context.Context, m Model, got *atomic.Int64) error {
+func downloadFile(parent context.Context, m Model, got *atomic.Int64, base int64) error {
 	if err := parent.Err(); err != nil {
 		return err // stopped while it waited for the download before it
 	}
@@ -523,8 +589,7 @@ func download(parent context.Context, m Model, got *atomic.Int64) error {
 	if afterOpen != nil {
 		afterOpen()
 	}
-	// Two writers on one .part file would corrupt it (zee setup and the
-	// settings window can both download).
+	// Two writers on one .part file would corrupt it.
 	if err := lockFile(part); err != nil {
 		return fmt.Errorf("download %s: it is downloading in another window", m.Filename)
 	}
@@ -545,16 +610,36 @@ func download(parent context.Context, m Model, got *atomic.Int64) error {
 		return nil
 	}
 
+	// A forced quit can leave expanded output. Reclaim its space under
+	// the .part lock before checking the available space for this retry.
+	if m.UnpackedBytes > 0 {
+		if err := os.Remove(part.Name() + ".unpack"); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+
 	// Resume from resumeOverlap before the end of what is on disk; a file
 	// not shorter than the model cannot be a part of it.
 	off := fi.Size() - resumeOverlap
 	if off < 0 || fi.Size() >= m.SizeBytes {
 		off = 0
 	}
-	if err := checkDiskSpace(dir, m.SizeBytes-off); err != nil {
+	if err := checkDiskSpace(dir, m.spaceNeeded(fi.Size())); err != nil {
 		return err
 	}
 	h := sha256.New()
+	// Cancellation during expansion leaves a complete compressed file.
+	// Verify it under the lock before attempting an offline resume.
+	if m.UnpackedBytes > 0 && fi.Size() == m.SizeBytes {
+		if _, err := io.Copy(h, io.NewSectionReader(part, 0, m.SizeBytes)); err != nil {
+			return err
+		}
+		if hex.EncodeToString(h.Sum(nil)) == m.SHA256 {
+			got.Store(base + m.SizeBytes)
+			return unpack(parent, part, m)
+		}
+		h.Reset()
+	}
 	if _, err := io.Copy(h, io.NewSectionReader(part, 0, off)); err != nil {
 		return fmt.Errorf("download %s: read part: %w", m.Filename, err)
 	}
@@ -569,6 +654,9 @@ func download(parent context.Context, m Model, got *atomic.Int64) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.URL(), nil)
 	if err != nil {
 		return fmt.Errorf("download %s: %w", m.Filename, err)
+	}
+	if m.UnpackedBytes > 0 {
+		req.Header.Set("Accept-Encoding", "identity")
 	}
 	if off > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", off))
@@ -605,7 +693,7 @@ func download(parent context.Context, m Model, got *atomic.Int64) error {
 	if _, err := part.Seek(off, io.SeekStart); err != nil {
 		return fmt.Errorf("download %s: %w", m.Filename, err)
 	}
-	got.Store(off)
+	got.Store(base + off)
 
 	body := readFunc(func(b []byte) (int, error) {
 		n, err := resp.Body.Read(b)
@@ -630,6 +718,9 @@ func download(parent context.Context, m Model, got *atomic.Int64) error {
 		os.Remove(partPath(m))
 		return fmt.Errorf("checksum mismatch for %s (got %s, want %s)", m.Filename, sum, m.SHA256)
 	}
+	if m.UnpackedBytes > 0 {
+		return unpack(parent, part, m)
+	}
 	if err := part.Sync(); err != nil {
 		return fmt.Errorf("write %s: %w", m.Filename, err)
 	}
@@ -648,3 +739,40 @@ func download(parent context.Context, m Model, got *atomic.Int64) error {
 type readFunc func([]byte) (int, error)
 
 func (f readFunc) Read(b []byte) (int, error) { return f(b) }
+
+// unpack expands only a checksum-verified file. Keep its download locked
+// until the complete output is atomically published.
+func unpack(ctx context.Context, part *os.File, m Model) error {
+	z, err := gzip.NewReader(io.NewSectionReader(part, 0, m.SizeBytes))
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	tmp := part.Name() + ".unpack"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(out.Name())
+	n, err := io.Copy(out, io.LimitReader(z, m.UnpackedBytes+1))
+	if err == nil {
+		err = out.Sync()
+	}
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if n != m.UnpackedBytes {
+		return fmt.Errorf("unexpected decompressed size %d", n)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Rename(out.Name(), Path(m)); err != nil {
+		return err
+	}
+	_ = os.Remove(part.Name())
+	return nil
+}
