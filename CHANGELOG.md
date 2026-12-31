@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+## v0.7.0
+
+- Dictate in English or Turkish offline with **TinyASR**. Download it in
+  **Settings → Transcribe**, then select it. Auto detects one language per
+  recording. Start a new recording when you switch languages.
+- New profiles start with **Parakeet 110M** for English. The app bundles a
+  smaller Q4 model and still includes **Whisper** for multilingual dictation.
+  Setup uses Whisper for its test. Upgrades keep your selected model.
+- Check microphone and Accessibility access in **Settings → Permissions**.
+  The tab updates as you change permissions in macOS. Zee checks Accessibility
+  only when Auto-paste is on.
+- Setup, Settings and updates now run in the same app as the menu bar.
+  When you record a shortcut, only the window you started from accepts it.
+- If post-processing fails, the recording overlay tells you that Zee used
+  the original transcript.
+- **CLI change:** Removed `zee setup`, `zee -setup`, `zee doctor` and
+  `zee update`. Open Zee for setup, check access in Settings and choose
+  **Check for Updates…** from the menu bar. File transcription still works.
+- Source builds reuse compiled speech engines when their inputs match.
+
+## v0.6.0
+
+- Install Zee by dragging it from the DMG to Applications. Whisper and
+  Parakeet 110M come bundled for offline dictation.
+- Choose a microphone and shortcut, then test dictation in Setup. Resume
+  unfinished setup from Finder or the menu bar.
+- Download updates from the menu bar while you dictate. Pause and resume a
+  download or keep a verified installer for later. Updates preserve settings
+  and optional models.
+- Fixed a menu freeze during downloads and a crash on exit after local
+  transcription. Improved recovery after interrupted updates.
+
 ## v0.5.0
 
 - New settings window (tray → Settings…) for the microphone, model, language,
