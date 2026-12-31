@@ -9,10 +9,10 @@ static id _resign = nil;
 
 // Install only in the window that opened the recorder. A click (including
 // Cancel) or focus loss has the same effect as pressing Escape.
-void startLocalCapture(void) {
+void startLocalCapture(int number) {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		NSWindow *window = NSApp.keyWindow;
-		if (!window || !NSApp.active) {
+		if (!window || !NSApp.active || window.windowNumber != number) {
 			goHotkeyCaptured(kVK_Escape, 0);
 			return;
 		}

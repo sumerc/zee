@@ -3,8 +3,6 @@ set -euo pipefail
 
 # Create a macOS .dmg containing Zee.app with an Applications symlink.
 # Usage: packaging/mkdmg.sh <binary> <version> <output.dmg> [output.zip]
-# The settings window, zee-settings, is taken from next to <binary>, or from
-# $SETTINGS_BINARY.
 
 BINARY="${1:?Usage: mkdmg.sh <binary> <version> <output.dmg>}"
 VERSION="${2:?}"
@@ -17,12 +15,8 @@ APP="$STAGING/Zee.app"
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-SETTINGS_BINARY="${SETTINGS_BINARY:-$(dirname "$BINARY")/zee-settings}"
-test -f "$SETTINGS_BINARY" || { echo "error: $SETTINGS_BINARY not found (build ./cmd/zee-settings)" >&2; exit 1; }
-
 cp "$BINARY" "$APP/Contents/MacOS/zee"
-cp "$SETTINGS_BINARY" "$APP/Contents/MacOS/zee-settings"
-chmod +x "$APP/Contents/MacOS/zee" "$APP/Contents/MacOS/zee-settings"
+chmod +x "$APP/Contents/MacOS/zee"
 
 CLEAN_VERSION="${VERSION#v}"
 sed "s/__VERSION__/$CLEAN_VERSION/g" "$SCRIPT_DIR/Info.plist" > "$APP/Contents/Info.plist"
@@ -48,9 +42,6 @@ done
 assets="$SCRIPT_DIR/../models/tinyasr"
 cp "$assets"/{TinyASR-LICENSE,Silero-LICENSE} "$APP/Contents/Resources/"
 
-# Nested code first: the bundle signature covers zee-settings only once it is
-# signed itself.
-codesign --force --sign - --identifier com.zee.app.settings "$APP/Contents/MacOS/zee-settings"
 codesign --force --sign - --identifier com.zee.app "$APP"
 codesign --verify --deep --strict "$APP"
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -38,17 +39,22 @@ func HintsPath() string {
 }
 
 var (
+	hintsMu      sync.Mutex
 	hintsCache   string
 	hintsModTime time.Time
 	hintsFixed   bool
 )
 
 func SetHints(s string) {
+	hintsMu.Lock()
+	defer hintsMu.Unlock()
 	hintsCache = s
 	hintsFixed = true
 }
 
 func GetHints() string {
+	hintsMu.Lock()
+	defer hintsMu.Unlock()
 	if hintsFixed {
 		return hintsCache
 	}

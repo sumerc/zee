@@ -2,6 +2,6 @@
 
 package main
 
-func main() {
+func start(bool) {
 	run()
 }

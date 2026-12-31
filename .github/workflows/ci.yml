@@ -33,17 +33,19 @@ jobs:
           key: zee-libs-${{ runner.os }}-${{ runner.arch }}-${{ env.IMAGE_VERSION }}-${{ hashFiles('Makefile', 'patches/**') }}
           restore-keys: zee-libs-${{ runner.os }}-${{ runner.arch }}-
 
-      # go test compiles every package, main and cmd/zee-settings included, so
+      # go test compiles every package, including the Wails app, so
       # no separate build step (make build would also fetch the models).
       - name: Run tests
         run: make test
+      - name: Test setup and update pages
+        run: node --test desktop/*.test.cjs
 
       - name: Test the optional TinyASR provider
         run: |
           make tinyasr-lib
           export ZEE_MODELS_DIR="$RUNNER_TEMP/tinyasr" ZEE_REQUIRE_TINYASR=1
-          ZEE_FETCH_TINYASR=1 go test -count=1 -tags tinyasr -run '^TestTinyASRDownload$' ./cmd/zee-settings
-          go test -tags tinyasr ./localmodel ./transcriber ./settings ./cmd/zee-settings .
+          ZEE_FETCH_TINYASR=1 go test -count=1 -tags tinyasr -run '^TestTinyASRDownload$' ./desktop
+          go test -tags tinyasr ./localmodel ./transcriber ./settings ./desktop .
           go build -tags tinyasr -o "$RUNNER_TEMP/zee" .
           ZEE_TEST_BIN="$RUNNER_TEMP/zee" go test -tags integration,tinyasr -run '^TestMissingTinyASRStopsBeforeAutoSelection$' ./test
 

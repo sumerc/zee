@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package main
 
@@ -12,6 +12,6 @@ func init() {
 	runtime.LockOSThread()
 }
 
-func main() {
+func start(bool) {
 	mainthread.Init(run)
 }

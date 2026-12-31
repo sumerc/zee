@@ -132,8 +132,11 @@ static NSFont *labelFont(void) {
 static void layoutStatus(NSString *text) {
 	CGSize sz = [text sizeWithAttributes:@{NSFontAttributeName: labelFont()}];
 	gDot.frame = CGRectMake((PANEL_W - DOT) / 2, rowY(ROW_DOT) - DOT / 2, DOT, DOT);
-	gLabel.frame = CGRectMake((PANEL_W - ceil(sz.width)) / 2 - 1, rowY(ROW_LABEL) - sz.height / 2,
-	                          ceil(sz.width) + 2, ceil(sz.height));
+	CGFloat width = fmin(ceil(sz.width) + 2, PANEL_W - 2 * (INSET + 5));
+	gLabel.truncationMode = kCATruncationEnd;
+	gLabel.alignmentMode = kCAAlignmentCenter;
+	gLabel.frame = CGRectMake((PANEL_W - width) / 2, rowY(ROW_LABEL) - sz.height / 2,
+	                          width, ceil(sz.height));
 	gLabel.string = text;
 }
 
@@ -252,6 +255,8 @@ static void buildPanel(void) {
 	                                    styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
 	                                      backing:NSBackingStoreBuffered
 	                                        defer:NO];
+	gPanel.hidesOnDeactivate = NO;
+	gPanel.canHide = NO; // Hiding Settings must not hide a live recording.
 	gPanel.opaque = NO;
 	gPanel.backgroundColor = [NSColor clearColor];
 	gPanel.hasShadow = NO;
@@ -348,18 +353,16 @@ void zeeOverlayShow(void) {
 	onMain(^{
 		[NSApplication sharedApplication];
 		buildPanel();
-		if (gVisible) return;
-		gVisible = YES;
-		syncToScreen();
-
-		// Start from an empty meter — otherwise the panel reopens still showing
-		// the tail of the previous recording.
+		// A new recording can replace a still-visible error notice.
 		memset(gLevels, 0, sizeof(gLevels));
 		[CATransaction begin];
 		[CATransaction setDisableActions:YES];
 		layoutBars();
 		[CATransaction commit];
 
+		if (gVisible) return;
+		gVisible = YES;
+		syncToScreen();
 		[gPanel orderFrontRegardless];
 
 		// Phase 1: grow the shape out of the collapsed notch.

@@ -151,10 +151,8 @@ jobs:
         run: |
           bin=$(find dist -name "zee" -type f | head -1)
           test -n "$bin" || { echo "arm64 binary not found"; find dist -type f; exit 1; }
-          settings=$(find dist -name "zee-settings" -type f | head -1)
-          test -n "$settings" || { echo "zee-settings binary not found"; find dist -type f; exit 1; }
-          chmod +x "$bin" "$settings"
-          SETTINGS_BINARY="$settings" packaging/mkdmg.sh "$bin" "$VERSION" "Zee-${VERSION}.dmg" "Zee-${VERSION}.zip"
+          chmod +x "$bin"
+          packaging/mkdmg.sh "$bin" "$VERSION" "Zee-${VERSION}.dmg" "Zee-${VERSION}.zip"
           make check-dmg VERSION="$VERSION"
           shasum -a 256 "Zee-${VERSION}.dmg" >> dist/checksums.txt
           shasum -a 256 "Zee-${VERSION}.zip" >> dist/checksums.txt

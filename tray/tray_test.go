@@ -1,12 +1,38 @@
 package tray
 
 import (
+	"bytes"
+	"image"
+	"image/png"
 	"testing"
 	"time"
 
 	"zee/localmodel"
 	"zee/transcriber"
 )
+
+func TestMenuIconKeepsGlyphCenteredAt16Points(t *testing.T) {
+	for _, height := range []int{16, 22, 24, 32} {
+		img, err := png.Decode(bytes.NewReader(menuIcon(height)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if img.Bounds() != image.Rect(0, 0, 2*height, 2*height) {
+			t.Fatalf("bar %d: unexpected canvas %v", height, img.Bounds())
+		}
+		var visible image.Rectangle
+		for y := range 2 * height {
+			for x := range 2 * height {
+				if _, _, _, a := img.At(x, y).RGBA(); a != 0 {
+					visible = visible.Union(image.Rect(x, y, x+1, y+1))
+				}
+			}
+		}
+		if want := img.Bounds().Inset(height - 16); visible != want {
+			t.Errorf("bar %d: visible glyph %v, want %v", height, visible, want)
+		}
+	}
+}
 
 func TestLocalModelStatus(t *testing.T) {
 	oldModels, oldLang, oldVersion := models, langCode, appVersion

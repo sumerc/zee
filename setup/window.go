@@ -53,7 +53,7 @@ type Window struct {
 }
 
 // Reopen starts a fresh session after Close. The event preflight can stay
-// stale for the lifetime of the app, even after the helper has exited.
+// stale for the lifetime of the app, even after the setup window closes.
 func (w *Window) Reopen() *Window {
 	return &Window{watchAX: w.watchAX}
 }
@@ -159,11 +159,7 @@ func (w *Window) accessibility(op string, initial, trusted func() bool) bool {
 func (w *Window) start(a Action) error {
 	switch a.Op {
 	case "microphone":
-		if permissions.MicrophoneStatus() == permissions.MicNotDetermined {
-			permissions.RequestMicrophone()
-		} else {
-			permissions.OpenMicrophoneSettings()
-		}
+		permissions.ManageMicrophone()
 	case "accessibility":
 		permissions.OpenAccessibilitySettings()
 	case "shortcut":

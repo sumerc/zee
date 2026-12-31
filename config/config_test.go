@@ -242,6 +242,24 @@ func TestSaveWritesNote(t *testing.T) {
 	}
 }
 
+// A Settings request and the recorder can both reload a changed hints file.
+func TestConcurrentHintsReload(t *testing.T) {
+	SetDir(t.TempDir())
+	defer SetDir("")
+	if err := os.WriteFile(HintsPath(), []byte("Zee\nAppKit\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var readers sync.WaitGroup
+	for range 8 {
+		readers.Go(func() {
+			if got := GetHints(); got != "Zee, AppKit" {
+				t.Errorf("hints = %q", got)
+			}
+		})
+	}
+	readers.Wait()
+}
+
 func TestTurkishPreviewMigration(t *testing.T) {
 	SetDir(t.TempDir())
 	if err := os.WriteFile(SettingsPath(), []byte(`{"provider":"tinyasr","model":"tinyasr-tr","language":"tr"}`), 0600); err != nil {

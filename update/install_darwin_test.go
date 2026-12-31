@@ -227,6 +227,10 @@ func TestStageReleaseDMG(t *testing.T) {
 	if err := validateBundle(app, tag); err != nil {
 		t.Fatal(err)
 	}
+	entries, err := os.ReadDir(filepath.Join(app, "Contents", "MacOS"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "zee" {
+		t.Fatalf("expected only zee in Contents/MacOS, got %v (%v)", entries, err)
+	}
 	models := filepath.Join(data, "models")
 	whisper, _ := localmodel.ByID(localmodel.IDWhisperQ5)
 	parakeet, _ := localmodel.ByID(localmodel.ID110mEN)

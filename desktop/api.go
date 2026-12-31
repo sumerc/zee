@@ -1,21 +1,11 @@
-// Command zee-settings is zee's settings in a Wails v3 window with tabs, run
-// as its own process next to the tray; zee opens it (tray → Settings…). zee
-// owns config.json and credentials.json: the window writes neither. It shows
-// the settings zee sends on its stdin, and sends each change to zee on its
-// stdout (see package settings); zee applies it between record cycles, saves
-// it, and sends back the settings to show.
-package main
+// Package desktop hosts Zee's windows in one Wails application.
+package desktop
 
 import (
-	"bufio"
-	"cmp"
-	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -24,10 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
-
-	"github.com/wailsapp/wails/v3/pkg/application"
-	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"zee/audio"
 	"zee/config"
@@ -43,11 +29,46 @@ import (
 	"zee/transcriber"
 )
 
-//go:embed index.html icon.png settings.css picker.js setup.html setup.js update.html
+//go:embed index.html icon.png settings.css picker.js permissions.js setup.html setup.js update.html
 var assets embed.FS
 
-// version is set at build time, as zee's own (-X main.version=...).
-var version = "dev"
+// Settings connects the page to the live engine. Changes and shortcut
+// registration run between recordings. A test runs on its own request.
+type Settings struct {
+	Current       func() config.Settings
+	Version       string
+	Pins          map[string]string
+	Edit          func(settings.Change) error
+	Test          func(settings.Test) settings.TestResult
+	PauseShortcut func(bool) error
+	WhenIdle      func(func())
+}
+
+// Run owns the desktop event loop. The engine runs off the main thread
+// because Carbon hotkey registration dispatches synchronously back to it.
+func Run(version string, start, shutdown, resume func()) error {
+	return runDesktop(version, start, shutdown, resume)
+}
+
+// OnShutdown registers cleanup for native Quit, which can bypass Go defers.
+func OnShutdown(f func()) { onShutdown(f) }
+
+func Setup(repair, test bool, quit <-chan struct{}, handle func(setup.Action) (setup.Progress, error)) bool {
+	return showSetup(repair, test, quit, handle)
+}
+
+func ShowSettings(s Settings)                             { showSettings(s) }
+func ShowUpdate(action func(string) settings.UpdateState) { showUpdate(action) }
+
+type page struct {
+	Settings
+	setup             func(setup.Action) (setup.Progress, error)
+	update            func(string) settings.UpdateState
+	hideUpdate        func()
+	bundlePermissions bool
+	dragPanel         func(bool)
+	captureShortcut   func(<-chan struct{}) (hotkey.Combo, error)
+}
 
 // Size is set when the model is not on this computer and can be
 // downloaded: its download size.
@@ -104,6 +125,7 @@ type profile struct {
 }
 
 type state struct {
+	AppBundle         bool           `json:"app_bundle"`
 	AccessibilityPane string         `json:"accessibility_pane,omitempty"`
 	Version           string         `json:"version"`
 	ConfigPath        string         `json:"config_path"`
@@ -210,23 +232,24 @@ func commandLine(argv []string) string {
 	return line
 }
 
-func current() state {
-	s := cfg()
+func (p *page) current() state {
+	s := p.Current()
 	st := state{
 		Hotkey: s.Hotkey.OrDefault(), Hotkeys: hotkey.Presets(),
 		Device: s.Device, Devices: mics(), AutoPaste: s.AutoPaste,
+		Profiles:  []profile{},
+		AppBundle: p.bundlePermissions, AccessibilityPane: permissions.AccessibilityPane(),
 	}
 	for _, d := range st.Devices {
 		if audio.IsBluetooth(d) {
 			st.Bluetooth = append(st.Bluetooth, d)
 		}
 	}
-	if setupMode {
-		st.AccessibilityPane = permissions.AccessibilityPane()
+	if p.setup != nil {
 		return st
 	}
 	pt, _ := posttranscribe.Normalize(s.PostTranscribe)
-	st.Version, st.ConfigPath, st.LogDir = version, config.SettingsPath(), logDir()
+	st.Version, st.ConfigPath, st.LogDir = p.Version, config.SettingsPath(), log.Dir()
 	st.LoginAvailable, st.AutoStart, st.SaveRecordings = login.Supported(), s.AutoStart, s.SaveRecordings
 	st.Provider, st.Model, st.Language = s.Provider, s.Model, s.Language
 	st.PostActive, st.PostProvider, st.PostModel = pt.Active, posttranscribe.Provider(pt), posttranscribe.Model(pt)
@@ -295,8 +318,8 @@ func current() state {
 		p := pt.Profiles[n]
 		st.Profiles = append(st.Profiles, profile{n, p.Description, p.Prompt, p.Color, p.Applications})
 	}
-	applyPins(&st)
-	if _, pinned := pins["language"]; !pinned {
+	applyPins(&st, p.Pins)
+	if _, pinned := p.Pins["language"]; !pinned {
 		st.Language = s.LanguageFor(st.Provider)
 	}
 	if m, ok := localmodel.ByID(st.Model); ok && m.Engine == st.Provider {
@@ -304,136 +327,6 @@ func current() state {
 	}
 	return st
 }
-
-// zee is the pipe to zee, which owns the settings.
-var zee *conn
-
-// conn is the window's end of the pipe to zee: requests go out on out,
-// replies come in on in.
-type conn struct {
-	outMu sync.Mutex // one request line at a time
-	out   io.Writer
-
-	mu       sync.Mutex
-	next     int
-	waiting  map[int]chan settings.Reply
-	gone     bool
-	settings config.Settings // as zee last sent them
-	ready    chan struct{}   // closed at zee's first reply
-}
-
-// connect reads zee's replies from in until zee closes it (it quit), and
-// then calls gone. When a reply sets Show, onShow brings the window forward.
-func connect(in io.Reader, out io.Writer, onShow, gone func()) *conn {
-	c := &conn{out: out, waiting: map[int]chan settings.Reply{}, ready: make(chan struct{})}
-	go func() {
-		sc := bufio.NewScanner(in)
-		sc.Buffer(nil, 4<<20)
-		for sc.Scan() {
-			var r settings.Reply
-			if json.Unmarshal(sc.Bytes(), &r) != nil {
-				continue
-			}
-			c.mu.Lock()
-			if r.Test == nil && r.Setup == nil && r.Update == nil { // test and setup answers carry no settings
-				c.settings = r.Settings
-			}
-			if ch := c.waiting[r.ID]; ch != nil {
-				delete(c.waiting, r.ID)
-				ch <- r
-			}
-			c.mu.Unlock()
-			select {
-			case <-c.ready:
-			default:
-				close(c.ready)
-			}
-			if r.Show && onShow != nil {
-				onShow()
-			}
-		}
-		c.mu.Lock()
-		c.gone = true
-		for id, ch := range c.waiting {
-			delete(c.waiting, id)
-			close(ch)
-		}
-		c.mu.Unlock()
-		select {
-		case <-c.ready:
-		default:
-			close(c.ready)
-		}
-		gone()
-	}()
-	return c
-}
-
-// get is the settings as zee last sent them; it waits for the first.
-func (c *conn) get() config.Settings {
-	<-c.ready
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.settings
-}
-
-// ask sends req to zee under a new ID and returns zee's reply. gone is the
-// error when zee quit before it answered.
-func (c *conn) ask(req settings.Request, gone string) (settings.Reply, error) {
-	c.mu.Lock()
-	if c.gone {
-		c.mu.Unlock()
-		return settings.Reply{}, errors.New(gone)
-	}
-	c.next++
-	req.ID = c.next
-	reply := make(chan settings.Reply, 1)
-	c.waiting[req.ID] = reply
-	c.mu.Unlock()
-	line, err := json.Marshal(req)
-	if err == nil {
-		c.outMu.Lock()
-		_, err = c.out.Write(append(line, '\n'))
-		c.outMu.Unlock()
-	}
-	if err != nil {
-		c.mu.Lock()
-		delete(c.waiting, req.ID)
-		c.mu.Unlock()
-		return settings.Reply{}, err
-	}
-	r, ok := <-reply
-	if !ok {
-		return r, errors.New(gone)
-	}
-	return r, nil
-}
-
-// send asks zee to make change ch, and returns once zee saved it (or why
-// it did not).
-func (c *conn) send(ch settings.Change) error {
-	r, err := c.ask(settings.Request{Change: ch}, "Zee quit, so the change is not saved.")
-	if err == nil && r.Err != "" {
-		err = errors.New(r.Err)
-	}
-	return err
-}
-
-// test asks zee to run t: zee holds the post-processing state, a loaded
-// local model included, so the window never loads one of its own.
-func (c *conn) test(t settings.Test) settings.TestResult {
-	r, err := c.ask(settings.Request{Test: &t}, "Zee quit, so nothing was tested.")
-	switch {
-	case err != nil:
-		return settings.TestResult{Error: err.Error()}
-	case r.Test == nil:
-		return settings.TestResult{Error: cmp.Or(r.Err, "Zee did not run the test.")}
-	}
-	return *r.Test
-}
-
-// cfg is the settings the window shows: zee's.
-func cfg() config.Settings { return zee.get() }
 
 // keyHint is a key's first and last four characters, as provider
 // dashboards show it, so you can tell which key is saved. A key too short
@@ -455,15 +348,15 @@ var (
 // mics names the input devices present now. Listing them opens no capture,
 // so it needs no microphone permission.
 func mics() []string {
+	names := []string{}
 	audioOnce.Do(func() { audioCtx, _ = audio.NewContext() })
 	if audioCtx == nil {
-		return nil
+		return names
 	}
 	ds, err := audioCtx.Devices()
 	if err != nil {
-		return nil
+		return names
 	}
-	var names []string
 	for _, d := range ds {
 		names = append(names, d.Name)
 	}
@@ -521,12 +414,8 @@ var pinFlags = map[string]string{
 	"hints": "", // its value is the flag, -hints or -no-hints: hints.txt is not read
 }
 
-// pins are what zee passed as -pin name=value: the settings its command
-// line set for this run. They show as they run, not as config.json has them.
-var pins = map[string]string{}
-
 // applyPins shows each pinned setting with its flag's value.
-func applyPins(st *state) {
+func applyPins(st *state, pins map[string]string) {
 	st.Pinned = map[string]string{}
 	for k, v := range pins {
 		switch k {
@@ -552,34 +441,6 @@ func applyPins(st *state) {
 	}
 }
 
-// logDirFlag is zee's log folder, which zee passes when it opens the
-// window (it may come from zee's -logpath).
-var logDirFlag string
-
-// logDir is where zee writes its logs and saved recordings: the folder zee
-// passed, else ZEE_LOG_PATH, else the OS default.
-func logDir() string {
-	if logDirFlag != "" {
-		return logDirFlag
-	}
-	d, _ := log.ResolveDir("")
-	return d
-}
-
-// reveal shows a folder in the file manager, creating it first so a fresh
-// install has one to show.
-var reveal = func(dir string) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return application.Get().Env.OpenFileManager(dir, false)
-}
-
-// openFile opens a file in its default app: hints.txt in the text editor.
-var openFile = func(path string) error {
-	return application.Get().Browser.OpenFile(path)
-}
-
 // openHints opens hints.txt, creating it with its example words first
 // (config.GetHints), so a fresh install has one to edit. Opening it is not a
 // settings change: zee reads hints.txt again once it changes.
@@ -591,51 +452,38 @@ func openHints() error {
 	return openFile(config.HintsPath())
 }
 
-var setupMode, disposable, repairMode, updateMode bool
-var hideUpdate func()
-
-var captureShortcut = hotkey.CaptureLocal
-
-// Only the foreground helper receives the keys. Setup disarms its test
-// before asking. Settings must temporarily release Zee's running shortcut.
-func recordShortcut(cancel <-chan struct{}) (hotkey.Combo, error) {
-	pause := func(on bool) error {
-		reply, err := zee.ask(settings.Request{ShortcutCapture: &on}, "Zee closed Settings.")
-		if err == nil && reply.Err != "" {
-			return errors.New(reply.Err)
-		}
-		return err
+// Setup disarms its test before capture. Settings must release the global
+// binding for the duration of local capture, including cancellation.
+func (p *page) recordShortcut(cancel <-chan struct{}) (hotkey.Combo, error) {
+	if p.setup != nil {
+		return p.captureShortcut(cancel)
 	}
-	if !setupMode {
-		if err := pause(true); err != nil {
-			return hotkey.Combo{}, err
-		}
+	if err := p.PauseShortcut(true); err != nil {
+		return hotkey.Combo{}, err
 	}
-	combo, err := captureShortcut(cancel)
-	if !setupMode {
-		if restoreErr := pause(false); restoreErr != nil {
-			return hotkey.Combo{}, restoreErr
-		}
+	combo, err := p.captureShortcut(cancel)
+	if restoreErr := p.PauseShortcut(false); restoreErr != nil {
+		return hotkey.Combo{}, restoreErr
 	}
 	return combo, err
 }
 
-func api() http.Handler {
+func writeJSON(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(value)
+}
+
+func (p *page) api() http.Handler {
 	mux := http.NewServeMux()
-	if updateMode {
+	if p.update != nil {
 		mux.HandleFunc("POST /api/update/{op}", func(w http.ResponseWriter, r *http.Request) {
 			op := r.PathValue("op")
 			if op == "hide" {
-				hideUpdate()
+				p.hideUpdate()
+				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			reply, err := zee.ask(settings.Request{Update: op}, "Zee closed the update window.")
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(reply.Update)
+			writeJSON(w, p.update(op))
 		})
 		mux.Handle("GET /", http.FileServerFS(assets))
 		return mux
@@ -647,7 +495,7 @@ func api() http.Handler {
 			return
 		}
 		defer recording.Store(false)
-		combo, err := recordShortcut(r.Context().Done())
+		combo, err := p.recordShortcut(r.Context().Done())
 		if errors.Is(err, hotkey.ErrCaptureCanceled) {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -656,50 +504,68 @@ func api() http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(combo)
+		writeJSON(w, combo)
 	})
-	if setupMode {
+	if p.setup != nil {
 		mux.HandleFunc("POST /api/setup", func(w http.ResponseWriter, r *http.Request) {
 			var a setup.Action
 			if err := json.NewDecoder(r.Body).Decode(&a); err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			reply, err := zee.ask(settings.Request{Setup: &a}, "Zee closed setup.")
+			result, err := p.setup(a)
 			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
+				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			if reply.Err != "" {
-				http.Error(w, reply.Err, http.StatusBadRequest)
-				return
-			}
-			if reply.Setup == nil {
-				http.Error(w, "Zee did not answer setup.", http.StatusInternalServerError)
-				return
-			}
-			if a.Op == "accessibility" && !reply.Setup.Accessibility {
-				showDragPanel()
-			} else if reply.Setup.Accessibility || a.Op == "cancel" {
-				hideDragPanel()
-			}
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(reply.Setup)
+			writeJSON(w, result)
 		})
 	}
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(current())
+		writeJSON(w, p.current())
 	})
-	if !setupMode {
-		settingsRoutes(mux)
+	if p.setup == nil {
+		p.settingsRoutes(mux)
 	}
 	mux.Handle("GET /", http.FileServerFS(assets))
 	return mux
 }
 
-func settingsRoutes(mux *http.ServeMux) {
+// Replace the system actions in tests so they never prompt or change grants.
+var (
+	hasAccessibility  = permissions.HasAccessibility
+	openAccessibility = permissions.OpenAccessibilitySettings
+	manageMicrophone  = permissions.ManageMicrophone
+)
+
+func (p *page) settingsRoutes(mux *http.ServeMux) {
+	// Read just the grants. Refreshing the full settings form would reset
+	// edits and enumerate audio devices on each permission check.
+	mux.HandleFunc("GET /api/permissions", func(w http.ResponseWriter, r *http.Request) {
+		st := state{AutoPaste: p.Current().AutoPaste}
+		applyPins(&st, p.Pins)
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, struct {
+			Mic           string
+			Accessibility bool
+		}{permissions.MicrophoneStatus().String(), st.AutoPaste && hasAccessibility()})
+	})
+	mux.HandleFunc("POST /api/permissions/{op}", func(w http.ResponseWriter, r *http.Request) {
+		switch r.PathValue("op") {
+		case "microphone":
+			p.dragPanel(false)
+			manageMicrophone()
+		case "accessibility":
+			p.dragPanel(p.bundlePermissions && !hasAccessibility())
+			openAccessibility()
+		case "dismiss":
+			p.dragPanel(false)
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	// A download starts (or resumes), or with Cancel stops; a stopped one
 	// keeps its .part file to resume from.
 	mux.HandleFunc("POST /api/download", func(w http.ResponseWriter, r *http.Request) {
@@ -717,14 +583,12 @@ func settingsRoutes(mux *http.ServeMux) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(current())
+		writeJSON(w, p.current())
 	})
 	// The page polls this while a download runs: cheaper than the state,
 	// which lists the microphones.
 	mux.HandleFunc("GET /api/downloads", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(downloads())
+		writeJSON(w, downloads())
 	})
 	// A change goes to zee, which saves it; the page then shows what zee
 	// saved, which may differ (a hotkey it could not register stays as it was).
@@ -732,14 +596,13 @@ func settingsRoutes(mux *http.ServeMux) {
 		var c settings.Change
 		err := json.NewDecoder(r.Body).Decode(&c)
 		if err == nil {
-			err = zee.send(c)
+			err = p.Edit(c)
 		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(current())
+		writeJSON(w, p.current())
 	})
 	// The eye button asks for one saved key. The page is served in-process by
 	// the webview (no TCP port), so only this window can ask.
@@ -748,200 +611,27 @@ func settingsRoutes(mux *http.ServeMux) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Write([]byte(config.APIKey(r.URL.Query().Get("provider"))))
 	})
-	// Test runs in zee, on the model zee runs (see conn.test).
+	// Test runs in zee, on the model zee runs.
 	mux.HandleFunc("POST /api/test", func(w http.ResponseWriter, r *http.Request) {
 		var t settings.Test
 		if err := json.NewDecoder(r.Body).Decode(&t); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(zee.test(t))
+		writeJSON(w, p.Test(t))
 	})
 	mux.HandleFunc("POST /api/reveal-logs", func(w http.ResponseWriter, r *http.Request) {
-		if err := reveal(logDir()); err != nil {
+		if err := reveal(log.Dir()); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /api/open-hints", func(w http.ResponseWriter, r *http.Request) {
 		if err := openHints(); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
-	})
-}
-
-func main() {
-	fromZee := flag.Bool("from-zee", false, "zee opened this window: it talks to zee on stdin and stdout, and quits when zee does (required)")
-	startHidden := flag.Bool("hidden", false, "start hidden until zee asks to show the window")
-	flag.StringVar(&logDirFlag, "logdir", "", "zee's log folder (zee passes it)")
-	flag.Func("pin", "name=value: a setting zee's command line set for this run (zee passes it)", func(s string) error {
-		k, v, ok := strings.Cut(s, "=")
-		if _, known := pinFlags[k]; !ok || !known {
-			return fmt.Errorf("want name=value with name one of save_recordings, language, device, auto_paste, provider, model")
-		}
-		pins[k] = v
-		return nil
-	})
-	flag.BoolVar(&setupMode, "setup", false, "open first-run setup")
-	flag.BoolVar(&updateMode, "update", false, "show software update")
-	flag.BoolVar(&repairMode, "repair", false, "restore missing permissions")
-	flag.BoolVar(&disposable, "disposable", false, "show test mode")
-	flag.Parse()
-	if !*fromZee {
-		fmt.Fprintln(os.Stderr, "zee-settings: zee opens this window (tray → Settings…); it does not run on its own")
-		os.Exit(2)
-	}
-	icon, _ := assets.ReadFile("icon.png")
-	var (
-		win      *application.WebviewWindow
-		quitting atomic.Bool
-		// startMu orders a show request against ApplicationStarted: a request
-		// before it is kept in wantShow, one after it shows the window.
-		startMu  sync.Mutex
-		started  bool
-		wantShow bool
-	)
-	showWindow := func() {
-		startMu.Lock()
-		if !started {
-			wantShow = true
-			startMu.Unlock()
 			return
 		}
-		startMu.Unlock()
-		if win != nil {
-			// Refresh only a hidden window, whose settings may be old. A
-			// visible one is not refreshed: render() rebuilds every field and
-			// would drop text the user typed but has not saved (an API key).
-			// It shows a change made while it was hidden after it is
-			// closed and opened again.
-			wasVisible := win.IsVisible()
-			if updateMode {
-				win.ExecJS("window.refreshUpdate?.()")
-			}
-			win.Show()
-			win.Focus()
-			if !wasVisible {
-				win.ExecJS("window.refreshSettings?.()")
-			}
-		}
-	}
-	title, page, width, height := "Zee Settings", "/", 760, 760
-	windowID := "zee-settings-"
-	if updateMode {
-		title, page, width, height = "Zee Update", "/update.html", 360, 160
-		windowID = "zee-update-"
-		hideUpdate = func() { win.Hide() }
-	}
-	// Settings is reachable from the tray. Setup runs before the tray exists,
-	// so it needs its own Dock icon and a place in the app switcher.
-	policy := application.ActivationPolicyAccessory
-	if setupMode {
-		windowID = "zee-setup-"
-		policy = application.ActivationPolicyRegular
-		title, page, height = "Set up Zee", "/setup.html", 620
-		if repairMode {
-			page = "/setup.html?repair"
-		}
-		if disposable {
-			title, page = "Zee Setup Test", "/setup.html?test"
-		}
-	}
-	app := application.New(application.Options{
-		Name:   title,
-		Icon:   icon,
-		Assets: application.AssetOptions{Handler: api()},
-		Mac: application.MacOptions{
-			ActivationPolicy: policy,
-			ApplicationShouldTerminateAfterLastWindowClosed: setupMode,
-		},
-		// One window per config: opening Settings again brings it to the front.
-		SingleInstance: &application.SingleInstanceOptions{
-			// Wails names a lock file after it, so no path separators.
-			UniqueID: windowID + fmt.Sprintf("%x", sha256.Sum256([]byte(config.Dir())))[:16],
-			// A second zee's hidden pre-spawn is not a request to show.
-			OnSecondInstanceLaunch: func(d application.SecondInstanceData) {
-				if !slices.Contains(d.Args, "-hidden") {
-					showWindow()
-				}
-			},
-		},
+		w.WriteHeader(http.StatusNoContent)
 	})
-	win = app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title: title,
-		// Fixed: the page is laid out for exactly this size and never scrolls.
-		Width:         width,
-		Height:        height,
-		DisableResize: true,
-		Hidden:        *startHidden,
-		URL:           page,
-		Mac: application.MacWindow{
-			InvisibleTitleBarHeight: 52,
-			Backdrop:                application.MacBackdropTranslucent,
-			TitleBar:                application.MacTitleBarHiddenInsetUnified,
-		},
-	})
-	// An accessory app is not brought to the front at launch (Wails activates
-	// only a regular one), and zee starts this one with exec, not through
-	// LaunchServices: focus it once it runs, or it opens behind the app in use.
-	// When started hidden, stay hidden unless zee already asked to show it.
-	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		startMu.Lock()
-		// Parent EOF can precede app.Run. Wails cannot quit until its
-		// platform app is initialized, so honor the pending quit here.
-		if quitting.Load() {
-			startMu.Unlock()
-			app.Quit()
-			return
-		}
-		started = true
-		show := !*startHidden || wantShow
-		startMu.Unlock()
-		if show {
-			win.Show()
-			win.Focus()
-		}
-	})
-	// Closing the window hides it instead of exiting, so reopening is instant
-	// and never forces zee to fork() again. If a download is in progress, the
-	// window comes back once it ends to show how it went.
-	var waiting atomic.Bool
-	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
-		if setupMode {
-			hideDragPanel()
-			return
-		}
-		if quitting.Load() {
-			return
-		}
-		e.Cancel()
-		win.Hide()
-		if updateMode || !running() || waiting.Swap(true) {
-			return
-		}
-		go func() {
-			defer waiting.Store(false)
-			for running() {
-				time.Sleep(time.Second)
-			}
-			if !win.IsVisible() && !quitting.Load() {
-				showWindow()
-			}
-		}()
-	})
-	// stdin is a pipe from zee, which closes when zee quits, and the window
-	// goes with it.
-	zee = connect(os.Stdin, os.Stdout, showWindow, func() {
-		startMu.Lock()
-		quitting.Store(true)
-		running := started
-		startMu.Unlock()
-		if running {
-			app.Quit()
-		}
-	})
-	if err := app.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "zee-settings:", err)
-		os.Exit(1)
-	}
 }

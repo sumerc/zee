@@ -4,7 +4,7 @@ package hotkey
 
 /*
 #cgo darwin LDFLAGS: -framework Cocoa
-void startLocalCapture(void);
+void startLocalCapture(int number);
 void stopHotkeyCapture(void);
 */
 import "C"
@@ -57,8 +57,7 @@ func trySend(c rawChord) {
 	}
 }
 
-// CaptureLocal consumes key events in the focused Setup or Settings window.
-func CaptureLocal(cancel <-chan struct{}) (Combo, error) {
+func capture(cancel <-chan struct{}, window int) (Combo, error) {
 	if !captureMu.TryLock() {
 		return Combo{}, fmt.Errorf("a shortcut is already being recorded")
 	}
@@ -67,7 +66,7 @@ func CaptureLocal(cancel <-chan struct{}) (Combo, error) {
 	case <-captureCh:
 	default:
 	}
-	C.startLocalCapture()
+	C.startLocalCapture(C.int(window))
 	defer C.stopHotkeyCapture()
 
 	select {

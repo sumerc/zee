@@ -1,22 +1,18 @@
 package main
 
 import (
-	"bufio"
 	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	_ "net/http/pprof"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +21,7 @@ import (
 	"zee/audio"
 	"zee/clipboard"
 	"zee/config"
+	"zee/desktop"
 	"zee/encoder"
 	"zee/focus"
 	"zee/hotkey"
@@ -172,8 +169,6 @@ func requestStop() {
 	}
 }
 
-var shutdownOnce sync.Once
-
 // A normal return and os.Exit both run Metal's process destructors. Release
 // the models first, including one still warming up or being switched out.
 func shutdownModels() {
@@ -181,45 +176,46 @@ func shutdownModels() {
 	posttranscribe.Shutdown()
 }
 
-func gracefulShutdown() {
-	shutdownOnce.Do(func() {
-		shutdownModels()
-		transcriptionsMu.Lock()
-		n := transcriptionCount
-		transcriptionsMu.Unlock()
-		if n > 0 {
-			log.SessionEnd(n)
-		}
-		log.Close()
-		tray.Quit()
-		os.Exit(0)
-	})
-}
+var finishSession = sync.OnceFunc(func() {
+	shutdownModels()
+	transcriptionsMu.Lock()
+	n := transcriptionCount
+	transcriptionsMu.Unlock()
+	if n > 0 {
+		log.SessionEnd(n)
+	}
+	log.Close()
+})
 
-func run() {
-	tray.OnTerminate(shutdownModels)
+// An update can wake the tray's quit listener while it is exiting.
+var gracefulShutdown = sync.OnceFunc(func() {
+	finishSession()
+	tray.Quit()
+	os.Exit(0)
+})
+
+var (
+	benchmarkFile       = flag.String("benchmark", "", "Run benchmark with WAV file instead of live recording")
+	benchmarkRuns       = flag.Int("runs", 3, "Number of benchmark iterations")
+	formatFlag          = flag.String("format", "mp3@16", "Audio format: mp3@16, mp3@64, or flac")
+	versionFlag         = flag.Bool("version", false, "Print version and exit")
+	debugTranscribeFlag = flag.Bool("debug-transcribe", false, "Log transcriptions and save each clip's audio + transcript under <logdir>/recordings")
+	logPathFlag         = flag.String("logpath", "", "log directory path (default: OS-specific location, use ./ for current dir)")
+	testFlag            = flag.Bool("test", false, "Test mode (headless, stdin-driven)")
+	hintsFlag           = flag.String("hints", "", "Vocabulary hints for transcription (comma-separated)")
+	noHintsFlag         = flag.Bool("no-hints", false, "Disable vocabulary hints entirely (ignore hints.txt)")
+	transcribeFlag      = flag.String("transcribe", "", "Transcribe audio file(s) and exit; extra files may follow as positional args (one transcript printed per line)")
+	providerFlag        = flag.String("provider", "", "Transcription provider (e.g. parakeet, groq); overrides saved config")
+)
+
+func main() {
 	if setupTest == "yes" {
-		if len(os.Args) == 2 && os.Args[1] == "--update-preview" {
-			previewUpdate()
-			return
-		}
-		runSetupTest()
+		start(true)
 		return
 	}
-	benchmarkFile := flag.String("benchmark", "", "Run benchmark with WAV file instead of live recording")
-	benchmarkRuns := flag.Int("runs", 3, "Number of benchmark iterations")
 	flag.Bool("autopaste", true, "Auto-paste to focused window after transcription")
 	flag.String("device", "", "Use named microphone device")
-	formatFlag := flag.String("format", "mp3@16", "Audio format: mp3@16, mp3@64, or flac")
-	versionFlag := flag.Bool("version", false, "Print version and exit")
-	debugTranscribeFlag := flag.Bool("debug-transcribe", false, "Log transcriptions and save each clip's audio + transcript under <logdir>/recordings")
 	flag.String("lang", "en", "Language code for transcription (e.g., en, es, fr). Empty = auto-detect")
-	logPathFlag := flag.String("logpath", "", "log directory path (default: OS-specific location, use ./ for current dir)")
-	testFlag := flag.Bool("test", false, "Test mode (headless, stdin-driven)")
-	hintsFlag := flag.String("hints", "", "Vocabulary hints for transcription (comma-separated)")
-	noHintsFlag := flag.Bool("no-hints", false, "Disable vocabulary hints entirely (ignore hints.txt)")
-	transcribeFlag := flag.String("transcribe", "", "Transcribe audio file(s) and exit; extra files may follow as positional args (one transcript printed per line)")
-	providerFlag := flag.String("provider", "", "Transcription provider (e.g. parakeet, groq); overrides saved config")
 	flag.String("model", "", "Model ID for the selected provider; overrides saved config")
 	flag.Parse()
 	headless = *testFlag || *benchmarkFile != "" || *transcribeFlag != ""
@@ -230,6 +226,18 @@ func run() {
 	}
 	if *versionFlag {
 		fmt.Printf("zee %s\n", version)
+		return
+	}
+	start(!headless)
+}
+
+func run() {
+	if setupTest == "yes" {
+		if len(os.Args) == 2 && os.Args[1] == "--update-preview" {
+			previewUpdate()
+			return
+		}
+		runSetupTest()
 		return
 	}
 	if err := localmodel.SyncBundle(); err != nil {
@@ -340,14 +348,6 @@ func run() {
 	}
 	keepFlags(&cfg, flagPins)
 	autoPaste = cfg.AutoPaste
-
-	// Pre-spawn zee-settings hidden before loading any local model, while zee's
-	// RSS is still small: fork() later with Whisper + Gemma resident (~3 GB)
-	// stalls on page-table cloning, and keeping the window warm hidden makes
-	// every tray → Settings… click instant.
-	if !headless {
-		startSettings(true)
-	}
 
 	// A missing local model must never cause automatic cloud selection.
 	// Standalone users may have relied on the old local default without
@@ -569,12 +569,10 @@ func run() {
 	}
 	tray.SetVersion(version)
 	tray.OnSaveAudio(saveLastRecording)
-	tray.OnSettings(openSettings)
 	tray.SetHotkeyLabel(cfg.Hotkey.OrDefault().Display())
 
 	updates.restore(version)
 	tray.OnCheckUpdate(openUpdate)
-	trayQuit := tray.Init()
 
 	// Poll for device changes (hotplug)
 	go func() {
@@ -624,7 +622,7 @@ func run() {
 	go func() {
 		select {
 		case <-sigChan:
-		case <-trayQuit:
+		case <-tray.Done():
 		}
 		gracefulShutdown()
 	}()
@@ -649,13 +647,11 @@ func run() {
 			fatal(hotkeyFatal, err)
 		}
 		tray.SetHotkeyLabel(def.Display())
-		tray.SetError("Saved hotkey couldn't be registered — using " + def.Display() + ". Re-bind it in Settings… → General.")
+		overlay.Error("Using " + def.Display() + " instead")
 	}
 	defer hk.Unregister()
-	settingsHotkey = hk
 
 	sessions := make(chan recSession, 1)
-	go listenHotkey(hk, hotkey.LongPress(), sessions)
 
 	// applyCfg puts a change from the settings window into effect, field by
 	// field, and corrects s, the settings to save, where it could not: a
@@ -734,7 +730,7 @@ func run() {
 			}
 			if err != nil {
 				log.Errorf("settings: login toggle: %v", err)
-				tray.SetError("Start on Login failed: " + err.Error())
+				overlay.Error("Start on Login failed")
 				// Save what is in effect, so the settings window does not show
 				// the value that failed as active.
 				saved.AutoStart = login.Enabled()
@@ -746,7 +742,7 @@ func run() {
 		if want := s.Hotkey.OrDefault(); !want.Equal(hk.Current()) {
 			if err := hk.Rebind(want); err != nil {
 				log.Errorf("settings: hotkey %s: %v", want.Label, err)
-				tray.SetError("Hotkey " + want.Display() + " rejected — keeping " + hk.Current().Display())
+				overlay.Error("Shortcut unavailable")
 				saved.Hotkey = hk.Current()
 			} else {
 				log.Info("settings: hotkey → " + want.Label)
@@ -754,24 +750,10 @@ func run() {
 			}
 		}
 	}
-	editSettings = func(c settings.Change) (config.Settings, error) {
-		s, err := applyEdit(c, applyCfg)
-		if c.Key != nil {
-			// A cloud transcriber bakes its key in at construction, so
-			// rebuild the active one.
-			configMu.Lock()
-			if !transcriber.IsLocal(activeTranscriber) {
-				if p, ok := providerByName(activeTranscriber.Name()); ok {
-					nt := p.New()
-					nt.SetModel(activeTranscriber.GetModel())
-					nt.SetLanguage(activeTranscriber.GetLanguage())
-					activeTranscriber = nt
-				}
-			}
-			configMu.Unlock()
-		}
-		return s, err
-	}
+	ui := settingsUI(hk, applyCfg)
+	tray.OnSettings(func() { desktop.ShowSettings(ui) })
+	tray.Init()
+	go listenHotkey(hk, hotkey.LongPress(), sessions)
 
 	go func() {
 		for range trayRecordChan {
@@ -786,18 +768,25 @@ func run() {
 	}, sessions, settingsEdits)
 }
 
+func settingsUI(hk hotkey.Hotkey, applyCfg func(*config.Settings)) desktop.Settings {
+	edit := func(c settings.Change) error {
+		err := betweenRecordings(func() error { return applyEdit(c, applyCfg) })
+		if err != nil {
+			log.Warnf("settings: %v", err)
+		}
+		return err
+	}
+	return desktop.Settings{
+		Version: version, Pins: flagPins, Test: testPost, Edit: edit,
+		Current:       func() config.Settings { return windowSettings(config.Get()) },
+		PauseShortcut: func(pause bool) error { return pauseShortcut(hk, pause) },
+		WhenIdle:      func(f func()) { settingsEdits <- f },
+	}
+}
+
 // settingsEdits carries the settings window's changes to the record loop,
 // which runs each one between record cycles (see recordSessions).
 var settingsEdits = make(chan func())
-
-// editSettings applies one change from the settings window and returns the
-// settings saved. main sets it once the engine it changes is up; it runs on
-// the record loop.
-var editSettings func(settings.Change) (config.Settings, error)
-
-// Like editSettings, this is initialized before the record loop starts and
-// used only between recording cycles.
-var settingsHotkey hotkey.Hotkey
 
 // windowSettings keeps a pending choice visible so the window can show
 // missing key and download prompts. Fill in only automatic or pinned choices.
@@ -815,7 +804,7 @@ func windowSettings(s config.Settings) config.Settings {
 // with run, which corrects the copy where it could not, and saves the result
 // once. zee is the only writer of config.json, so what run corrects is what
 // the file and the window get.
-func applyEdit(c settings.Change, run func(*config.Settings)) (config.Settings, error) {
+func applyEdit(c settings.Change, run func(*config.Settings)) error {
 	s := config.Get()
 	// A flag or automatic fallback can make the active engine differ from
 	// the saved provider. Route a language-only edit to the running engine.
@@ -824,218 +813,49 @@ func applyEdit(c settings.Change, run func(*config.Settings)) (config.Settings, 
 		s.Provider = windowSettings(s).Provider
 	}
 	if err := settings.Apply(&s, c); err != nil {
-		return config.Get(), err
+		return err
 	}
 	if c.Provider == nil {
 		s.Provider = provider
 	}
 	run(&s)
-	return s, config.Save(s)
+	// Apply already wrote credentials.json. Drop the cached key even
+	// if the separate config.json write fails.
+	if c.Key != nil {
+		configMu.Lock()
+		if activeTranscriber.Name() == c.Key.Provider {
+			if p, ok := providerByName(c.Key.Provider); ok {
+				next := p.New()
+				next.SetModel(activeTranscriber.GetModel())
+				next.SetLanguage(activeTranscriber.GetLanguage())
+				activeTranscriber = next
+			}
+		}
+		configMu.Unlock()
+	}
+	return config.Save(s)
 }
 
-type lockedWriter struct {
-	mu sync.Mutex
-	w  io.Writer
+// A webview request runs on its own goroutine. Wait for the recording
+// loop to claim an idle cycle before changing any live engine state.
+func betweenRecordings(f func() error) error {
+	done := make(chan error, 1)
+	settingsEdits <- func() { done <- f() }
+	return <-done
 }
 
-func (l *lockedWriter) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.w.Write(p)
-}
-
-var (
-	settingsWinMu   sync.Mutex
-	settingsWinID   uint64
-	settingsWinShow func() error
-)
-
-// openSettings reveals the running settings window, or spawns a new one if it
-// is not running yet.
-func openSettings() { startSettings(false) }
-
-// startSettings spawns zee-settings next to the zee binary, or brings the
-// already-running hidden window forward over its open stdin pipe. When hidden
-// is true (pre-spawn at startup), its errors are logged rather than shown in a
-// modal alert until the user first opens the window. zee owns the settings: the window sends each change on its
-// stdout and gets the saved settings back on its stdin (serveSettings).
-func startSettings(hidden bool) {
-	settingsWinMu.Lock()
-	show := settingsWinShow
-	settingsWinMu.Unlock()
-	if show != nil {
-		if hidden {
-			return
-		}
-		if err := show(); err == nil {
-			return
-		}
+func pauseShortcut(hk hotkey.Hotkey, pause bool) error {
+	if pause && isRecording.Load() {
+		return fmt.Errorf("Finish dictation before recording a shortcut.")
 	}
-
-	exe, err := os.Executable()
-	if err != nil {
-		if !hidden {
-			alert.Warn("Could not open Settings.\n\n" + err.Error())
+	return betweenRecordings(func() error {
+		if pause {
+			hk.Unregister()
+		} else if err := hk.Register(); err != nil {
+			return fmt.Errorf("Could not restore the shortcut. Choose another shortcut.")
 		}
-		return
-	}
-	args := []string{"-from-zee", "-logdir", log.Dir()}
-	if hidden {
-		args = append(args, "-hidden")
-	}
-	for _, k := range slices.Sorted(maps.Keys(flagPins)) {
-		args = append(args, "-pin", k+"="+flagPins[k])
-	}
-	cmd := exec.Command(filepath.Join(filepath.Dir(exe), "zee-settings"), args...)
-	stderr := &tailWriter{max: settingsStderrMax}
-	cmd.Stderr = stderr
-	var in io.WriteCloser
-	out, err := cmd.StdoutPipe()
-	if err == nil {
-		in, err = cmd.StdinPipe()
-	}
-	if err == nil {
-		err = cmd.Start()
-	}
-	if err != nil {
-		log.Errorf("open settings: %v", err)
-		if !hidden {
-			alert.Warn("Could not open Settings.\n\n" + err.Error())
-		}
-		return
-	}
-
-	lw := &lockedWriter{w: in}
-	var shown atomic.Bool // the user has seen this window: its errors get an alert
-	shown.Store(!hidden)
-	settingsWinMu.Lock()
-	settingsWinID++
-	id := settingsWinID
-	settingsWinShow = func() error {
-		shown.Store(true)
-		// The settings are read under the writer's lock, so a reply to a
-		// change that serveSettings writes after it is never older than them.
-		lw.mu.Lock()
-		defer lw.mu.Unlock()
-		return json.NewEncoder(lw.w).Encode(settings.Reply{Settings: windowSettings(config.Get()), Show: true})
-	}
-	settingsWinMu.Unlock()
-
-	// Snapshot synchronously. During prewarm this runs before the engine
-	// starts. A replacement window sees the currently running engine.
-	initial := windowSettings(config.Get())
-	go func() {
-		if err := serveSettings(out, lw, initial, settingsEdits, func(c settings.Change) (config.Settings, error) { return editSettings(c) }, testPost); err != nil {
-			log.Errorf("settings window: stopped reading it: %v", err)
-			if shown.Load() {
-				alert.Warn("Settings closed: zee could not read a change from it (" + err.Error() + "). That change was not saved.")
-			}
-		}
-		settingsWinMu.Lock()
-		if settingsWinID == id {
-			settingsWinShow = nil
-		}
-		settingsWinMu.Unlock()
-		// Whatever stopped the reading, the window must see zee go: with its
-		// stdin open, its next change would wait for a reply forever. On EOF
-		// it quits. What it still writes is read and dropped, so a write of
-		// the rest of a line too long to read does not block it.
-		in.Close()
-		io.Copy(io.Discard, out)
-		// Wait returns once the stderr copy is done, so the tail is complete.
-		if err := cmd.Wait(); err != nil {
-			tail := strings.TrimSpace(string(stderr.buf))
-			log.Errorf("settings window: %v: %s", err, tail)
-			if shown.Load() {
-				alert.Warn("Settings closed with an error.\n\n" + cmp.Or(tail, err.Error()))
-			}
-		}
-	}()
-}
-
-// settingsLineMax bounds one line from the settings window: a change holds
-// at most a profile's prompt.
-const settingsLineMax = 1 << 20
-
-// serveSettings answers the settings window until it closes its stdout (r):
-// first with the settings as they are, then each request with the settings
-// after it. edit runs on the record loop, which takes it from edits; the
-// reply is written here, so a window that stops reading never holds up a
-// recording. A test runs on its own goroutine, neither on the record loop
-// nor in this loop: a command can take seconds, and the window's changes
-// are answered meanwhile. A test does not hold the recorder, but a test on
-// the local provider shares the llama model with dictation: a recording that
-// ends during it waits for the test's generation before its own rewrite
-// (posttranscribe.Try keeps that generation short). Lines that are not
-// requests are other output, and skipped. It returns why it stopped reading
-// r: nil at EOF, else the read error (a line over settingsLineMax).
-func serveSettings(r io.Reader, w io.Writer, initial config.Settings, edits chan<- func(), edit func(settings.Change) (config.Settings, error), test func(settings.Test) settings.TestResult) error {
-	var encMu sync.Mutex // a test answers from its own goroutine
-	enc := json.NewEncoder(w)
-	reply := func(rep settings.Reply) {
-		encMu.Lock()
-		defer encMu.Unlock()
-		enc.Encode(rep)
-	}
-	reply(settings.Reply{Settings: initial})
-	// The active global shortcut would intercept the same keys in the
-	// recorder. Restore it even if the window exits during capture.
-	paused := false
-	defer func() {
-		if paused {
-			edits <- func() {
-				if err := settingsHotkey.Register(); err != nil {
-					log.Errorf("restore shortcut: %v", err)
-				}
-			}
-		}
-	}()
-	sc := bufio.NewScanner(r)
-	sc.Buffer(nil, settingsLineMax)
-	for sc.Scan() {
-		var req settings.Request
-		if json.Unmarshal(sc.Bytes(), &req) != nil || req.ID == 0 {
-			continue
-		}
-		if req.Test != nil {
-			go func() {
-				res := test(*req.Test)
-				reply(settings.Reply{ID: req.ID, Test: &res})
-			}()
-			continue
-		}
-		if req.ShortcutCapture != nil && *req.ShortcutCapture && isRecording.Load() {
-			reply(settings.Reply{ID: req.ID, Settings: windowSettings(config.Get()), Err: "Finish dictation before recording a shortcut."})
-			continue
-		}
-		done := make(chan settings.Reply, 1)
-		edits <- func() {
-			if capture := req.ShortcutCapture; capture != nil {
-				rep := settings.Reply{ID: req.ID, Settings: windowSettings(config.Get())}
-				if *capture && !paused {
-					settingsHotkey.Unregister()
-					paused = true
-				} else if !*capture && paused {
-					if err := settingsHotkey.Register(); err != nil {
-						rep.Err = "Could not restore the shortcut. Choose another shortcut."
-					} else {
-						paused = false
-					}
-				}
-				done <- rep
-				return
-			}
-			s, err := edit(req.Change)
-			rep := settings.Reply{ID: req.ID, Settings: windowSettings(s)}
-			if err != nil {
-				log.Warnf("settings: %v", err)
-				rep.Err = err.Error()
-			}
-			done <- rep
-		}
-		reply(<-done)
-	}
-	return sc.Err()
+		return nil
+	})
 }
 
 // testPost runs the settings window's Test in zee, on zee's post-processing
@@ -1051,7 +871,7 @@ func testPost(t settings.Test) settings.TestResult {
 // flagPins are the settings zee's command line set for this run, by their
 // config.json name, with the flag's value ("language": "tr"). They run as
 // the flag set them and are never saved (keepFlags); the settings window
-// gets them as -pin name=value and shows them locked.
+// shows the pinned values locked.
 var flagPins = map[string]string{}
 
 func canSwitchTo(p transcriber.ProviderInfo, id string) bool {
@@ -1106,23 +926,6 @@ func keepFlags(s *config.Settings, pins map[string]string) {
 		}
 	}
 	canonicalModel(s)
-}
-
-// settingsStderrMax bounds the zee-settings stderr that openSettings keeps.
-const settingsStderrMax = 2 << 10
-
-// tailWriter keeps the last max bytes written to it.
-type tailWriter struct {
-	max int
-	buf []byte
-}
-
-func (w *tailWriter) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-	if over := len(w.buf) - w.max; over > 0 {
-		w.buf = w.buf[over:]
-	}
-	return len(p), nil
 }
 
 // afterRecordCycle, when non-nil, is called by recordSessions at the end of each
@@ -1215,6 +1018,9 @@ func recordSessions(getCapture func() audio.CaptureDevice, sessions <-chan recSe
 	}
 }
 
+// Test captures must not depend on the host terminal's microphone grant.
+var micStatus = permissions.MicrophoneStatus
+
 // runSession runs one record cycle: recording, then inference.
 func runSession(getCapture func() audio.CaptureDevice, sess recSession) {
 	capture := getCapture()
@@ -1235,12 +1041,19 @@ func runSession(getCapture func() audio.CaptureDevice, sess recSession) {
 	overlay.SetMode("")
 	overlay.Show() // every path — hotkey, toggle, tray — funnels through here
 
-	done, err := handleRecording(capture, sess)
-	close(sess.Ended)
-	if err != nil {
-		log.Errorf("recording error: %v", err)
-		tray.SetError(err.Error())
+	var done <-chan struct{}
+	if micStatus() == permissions.MicDenied {
+		log.Warn("Microphone access denied")
+		overlay.Error("Mic · Settings → Permissions")
+	} else {
+		var err error
+		done, err = handleRecording(capture, sess)
+		if err != nil {
+			log.Errorf("recording error: %v", err)
+			overlay.Error("Recording failed")
+		}
 	}
+	close(sess.Ended)
 	if done != nil {
 		isTranscribing.Store(true)
 		overlay.SetState(overlay.Transcribing)
@@ -1360,7 +1173,7 @@ func ensureAutoPasteAccessibility() {
 	}
 	hint := "Enable your terminal app."
 	if config.IsAppBundle() {
-		hint = "Enable Zee or use + to select it from Applications."
+		hint = "For help, open Zee Settings → Permissions."
 	}
 	alert.Warn("Auto-paste needs permission to control other apps.\n\nOpen System Settings → Privacy & Security → " + permissions.AccessibilityPane() + ". " + hint)
 	permissions.RequestAccessibility()
@@ -1380,8 +1193,14 @@ func ensureAutoPasteAccessibility() {
 					return
 				}
 			case <-timeout.C:
+				configMu.Lock()
+				enabled := autoPaste
+				configMu.Unlock()
+				if !enabled || permissions.HasAccessibility() {
+					return
+				}
 				log.Warn("Accessibility permission not granted; auto-paste remains unavailable")
-				tray.SetError("Auto-paste is waiting for Accessibility permission")
+				overlay.Error("Paste · Settings → Permissions")
 				return
 			}
 		}
@@ -1410,7 +1229,7 @@ func handleRecording(capture audio.CaptureDevice, sess recSession) (<-chan struc
 	}
 	if cfg.autoPaste && !permissions.HasAccessibility() {
 		cfg.autoPaste = false
-		tray.SetError("Auto-paste is waiting for Accessibility permission")
+		overlay.Error("Paste · Settings → Permissions")
 	}
 
 	tSess, err := cfg.tr.NewSession(context.Background(), transcriber.SessionConfig{
@@ -1507,7 +1326,7 @@ func finishTranscription(sess transcriber.Session, clipCh chan clipSave, updates
 
 	if closeErr != nil {
 		log.Errorf("transcription error: %v", closeErr)
-		tray.SetError(closeErr.Error())
+		overlay.Error("Transcription failed")
 		// Auto-save the failed recording so it can be recovered/retried, and
 		// tell the user what actually happened — an error alert, not the
 		// manual save's "Saved to" notice.
@@ -1547,7 +1366,7 @@ func finishTranscription(sess transcriber.Session, clipCh chan clipSave, updates
 			lat.PostTranscribeMs = float64(time.Since(t).Microseconds()) / 1000
 			if err != nil {
 				log.Warnf("post_transcribe: %v", err)
-				tray.SetError("Post-transcribe failed, used the raw transcript: " + err.Error())
+				overlay.Error("Cleanup failed · used original")
 				post.Error = err.Error()
 			} else {
 				log.Info(fmt.Sprintf("post_transcribe: profile=%s provider=%s model=%s ms=%.0f",

@@ -56,30 +56,13 @@ function choices() {
 }
 
 function permissions() {
-  const mic = progress.Mic === "granted", ax = progress.Accessibility;
-  $("mic").textContent = mic ? "✓ Allowed" : progress.Mic === "denied" ? "Open Settings…" : "Allow";
-  $("mic").disabled = busy && !mic;
-  $("mic").title = mic ? "Open Microphone in System Settings" : "";
-  $("mic").className = mic ? "btn good" : "btn primary";
   $("paste").disabled = busy;
-  $("axRow").hidden = !$("paste").checked;
-  $("ax").textContent = ax ? "✓ Allowed" : "Allow";
-  $("ax").className = ax ? "btn good" : "btn primary";
-  $("ax").disabled = busy && !ax;
-  const pane = state.accessibility_pane;
-  $("axTitle").textContent = pane;
-  $("ax").title = "Open System Settings → Privacy & Security → " + pane;
-  const needAX = $("paste").checked && !ax;
-  $("guide").textContent = showGuide && needAX
-    ? `If ${appName} is already listed in ${pane} but access still fails, select it and click −. Drag the icon back in or use + to add it from Applications, then enable it.`
-    : progress.Mic === "denied"
-    ? "Enable " + appName + " in System Settings → Privacy & Security → Microphone."
-    : needAX ? "Allow access to paste automatically, or turn off Auto-paste to continue."
+  const paste = $("paste").checked;
+  const preview = test && !showGuide && (progress.Mic !== "granted" || (paste && !progress.Accessibility));
+  const hint = preview ? "You can skip permissions in this test. Recording still needs microphone access."
+    : paste && !progress.Accessibility ? "Allow access to paste automatically, or turn off Auto-paste to continue."
     : "You can change these choices later in Settings.";
-  if (test && (!mic || needAX) && !showGuide && progress.Mic !== "denied") {
-    $("guide").textContent = "You can skip permissions in this test. Recording still needs microphone access.";
-  }
-  return mic && !needAX;
+  return renderPermissions(progress, state.accessibility_pane, paste, busy, showGuide, appName, hint);
 }
 
 const activeTest = () => !!progress.Phase && progress.Phase !== "ready";

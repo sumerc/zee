@@ -24,6 +24,10 @@
     <button data-tab="keys">
       <svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M16 7l3 3M14 9l2 2"/></svg>
       <span>API keys</span></button>
+    <button data-tab="permissions">
+      <svg viewBox="0 0 24 24"><path d="M12 2 3 6v6c0 5 6 9 9 10 3-1 9-5 9-10V6zM8 12l3 3 5-6"/></svg>
+      <i id="permissionWarning" hidden role="img" aria-label="Access needed">⚠︎</i>
+      <span>Permissions</span></button>
     <button data-tab="about">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
       <span>About</span></button>
@@ -102,6 +106,12 @@
     <div class="card" id="keylist"></div>
   </section>
 
+  <section id="permissions">
+    <h2>Permissions<span class="sub">Manage Zee’s access in System Settings → Privacy &amp; Security.</span></h2>
+    <div class="card permissionRows"></div>
+    <p class="hint" id="guide" role="status"></p>
+  </section>
+
   <section id="about">
     <div class="about">
       <img src="/icon.png" alt="">
@@ -115,9 +125,12 @@
 <div id="toast">Saved</div>
 
 <script src="/picker.js"></script>
+<script src="/permissions.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 let st = null;
+const access = settingsPermissions(() => st, toast);
+window.suspendPermissions = access.suspend;
 // sel is the profile shown on the right.
 let sel = null;
 const drafts = {}; // unsaved prompt text, by profile
@@ -126,6 +139,8 @@ document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll(".tabs button, section").forEach(e => e.classList.remove("on"));
   b.classList.add("on");
   $(b.dataset.tab).classList.add("on");
+  if (b.dataset.tab === "permissions") access.refresh();
+  else access.leave();
 });
 
 // ink is dark text on a light colour and white on a dark one.
@@ -160,6 +175,7 @@ function render() {
   $("save_recordings").checked = st.save_recordings;
   $("log_dir").textContent = st.log_dir;
   $("auto_paste").checked = st.auto_paste;
+  access.refresh();
   $("auto_start").checked = st.auto_start;
   // Only Zee.app in Applications can start at login, not a dev build.
   $("auto_start").disabled = !st.login_available;
@@ -671,7 +687,10 @@ $("reveal_logs").textContent = /Mac/.test(navigator.platform) ? "Show in Finder"
 $("auto_paste").onchange = e => save({auto_paste: e.target.checked});
 $("auto_start").onchange = e => save({auto_start: e.target.checked});
 
-window.refreshSettings = () => fetch("/api/state").then(r => r.json()).then(s => { st = s; render(); });
+window.refreshSettings = () => {
+  access.resume();
+  return fetch("/api/state").then(r => r.json()).then(s => { st = s; render(); });
+};
 window.refreshSettings();
 </script>
 </body>

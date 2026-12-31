@@ -1,23 +1,19 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strings"
-	"syscall"
+	"sync"
 
 	"zee/alert"
 	"zee/config"
+	"zee/desktop"
 	"zee/localmodel"
 	"zee/log"
 	"zee/permissions"
-	"zee/settings"
 	"zee/setup"
 	"zee/transcriber"
 	"zee/tray"
@@ -32,7 +28,9 @@ func runSetupTest() {
 	if err != nil {
 		fatal("Cannot create the test folder: %v", err)
 	}
-	defer os.RemoveAll(dir)
+	// Native Quit can terminate AppKit before this goroutine returns.
+	remove := sync.OnceFunc(func() { os.RemoveAll(dir) })
+	defer remove()
 	config.SetDir(dir)
 	// Use the signed speech models. The writable model directory defaults
 	// to the disposable config folder, even if the shell set an override.
@@ -57,11 +55,14 @@ func runSetupTest() {
 		alert.Error(err.Error())
 		return
 	}
-	defer func() {
+	cleanup := sync.OnceFunc(func() {
 		if err := resetSetupTestPermissions(); err != nil {
 			alert.Warn(err.Error())
 		}
-	}()
+		remove()
+	})
+	desktop.OnShutdown(cleanup)
+	defer cleanup()
 	if permissions.MicrophoneStatus() != permissions.MicNotDetermined || permissions.InitialAccessibility() {
 		alert.Error("macOS kept a previous permission. Quit and reopen Zee Setup Test to start fresh.")
 		return
@@ -114,67 +115,17 @@ func firstRun(test bool, session *setup.Window) (bool, error) {
 			}
 		}
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return false, err
-	}
-	args := []string{"-from-zee", "-setup"}
-	if repair {
-		args = append(args, "-repair")
-	}
-	if test {
-		args = append(args, "-disposable")
-	}
-	cmd := exec.Command(filepath.Join(filepath.Dir(exe), "zee-settings"), args...)
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return false, err
-	}
-	defer in.Close()
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return false, err
-	}
-	defer out.Close()
-	tail := &tailWriter{max: settingsStderrMax}
-	cmd.Stderr = tail
-	if err := cmd.Start(); err != nil {
-		return false, err
-	}
-	log.Info(fmt.Sprintf("setup opened repair=%t", repair))
-	// On Quit during a resumed test, let the helper exit on EOF so
-	// serveSetup can stop capture and release its own local model.
-	closed := make(chan struct{})
-	defer close(closed)
-	go func() {
-		select {
-		case <-tray.Done():
-			in.Close()
-		case <-closed:
-		}
-	}()
 	session.Existing = repair
-	ok, err := serveSetup(out, in, s, session)
+	defer session.Close()
+	log.Info(fmt.Sprintf("setup opened repair=%t", repair))
+	ok := desktop.Setup(repair, test, tray.Done(), handleSetup(session))
 	log.Info(fmt.Sprintf("setup closed completed=%t", ok))
-	// EOF tells the helper to quit after a successful Finish.
-	in.Close()
-	io.Copy(io.Discard, out)
-	waitErr := cmd.Wait()
-	select {
-	case <-tray.Done():
-		return false, nil
-	default:
-	}
-	if waitErr != nil {
-		return false, fmt.Errorf("setup window: %w\n%s", waitErr, strings.TrimSpace(string(tail.buf)))
-	}
-	if ok && err == nil {
-		err = os.Remove(pending)
-		if os.IsNotExist(err) {
-			err = nil
+	if ok {
+		if err := os.Remove(pending); err != nil && !os.IsNotExist(err) {
+			return false, err
 		}
 	}
-	return ok, err
+	return ok, nil
 }
 
 // macOS can relaunch Zee immediately after a grant. Until Done, a
@@ -219,33 +170,12 @@ func needsPermissions(paste bool, mic permissions.MicStatus, trusted func() bool
 	return mic != permissions.MicGranted || (paste && !trusted())
 }
 
-func serveSetup(r io.Reader, w io.Writer, initial config.Settings, session *setup.Window) (completed bool, err error) {
-	// Closing the window can race any reply, including the initial one.
-	// firstRun still waits for the helper and reports abnormal exits.
-	defer func() {
-		if errors.Is(err, syscall.EPIPE) || errors.Is(err, io.ErrClosedPipe) {
-			err = nil
-		}
-	}()
-	defer session.Close()
-	enc := json.NewEncoder(w)
-	if err := enc.Encode(settings.Reply{Settings: initial}); err != nil {
-		return false, err
-	}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(nil, settingsLineMax)
+func handleSetup(session *setup.Window) func(setup.Action) (setup.Progress, error) {
 	var lastStatus string
-	for sc.Scan() {
-		var req settings.Request
-		if json.Unmarshal(sc.Bytes(), &req) != nil || req.Setup == nil {
-			continue
+	return func(a setup.Action) (setup.Progress, error) {
+		if setupTest == "yes" && a.Op == "dismiss" {
+			return setup.Progress{}, nil
 		}
-		// An incomplete preview closes without saving or starting the tray.
-		// Only the disposable binary accepts this operation.
-		if setupTest == "yes" && req.Setup.Op == "dismiss" {
-			return false, enc.Encode(settings.Reply{ID: req.ID, Setup: &setup.Progress{}})
-		}
-		a := *req.Setup
 		var state setup.Progress
 		var err error
 		switch a.Op {
@@ -269,24 +199,16 @@ func serveSetup(r io.Reader, w io.Writer, initial config.Settings, session *setu
 		// out of the diagnostic log, including during frequent status reads.
 		status := fmt.Sprintf("phase=%s mic=%s accessibility=%t shortcut=%t pasteboard=%t",
 			state.Phase, state.Mic, state.Accessibility, state.ShortcutTested, state.Verified)
-		if status != lastStatus || req.Setup.Op != "status" {
-			log.Info("setup " + req.Setup.Op + " " + status)
+		if status != lastStatus || a.Op != "status" {
+			log.Info("setup " + a.Op + " " + status)
 			if state.Error != "" {
 				log.Warn("setup test: " + state.Error)
 			}
 			lastStatus = status
 		}
-		reply := settings.Reply{ID: req.ID, Setup: &state}
 		if err != nil {
-			log.Warnf("setup %s: %v", req.Setup.Op, err)
-			reply.Err = err.Error()
+			log.Warnf("setup %s: %v", a.Op, err)
 		}
-		if err := enc.Encode(reply); err != nil {
-			return state.Phase == "finished", err
-		}
-		if state.Phase == "finished" {
-			return true, nil
-		}
+		return state, err
 	}
-	return false, sc.Err()
 }

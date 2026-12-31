@@ -1,20 +1,16 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"zee/alert"
+	"zee/desktop"
 	"zee/log"
 	"zee/settings"
 	"zee/tray"
@@ -27,11 +23,11 @@ type updater struct {
 	mu       sync.Mutex
 	state    settings.UpdateState
 	prepared *update.Prepared
-	window   *json.Encoder
+	window   func(func(string) settings.UpdateState)
 	cancel   context.CancelFunc
 }
 
-var updates updater
+var updates = updater{window: desktop.ShowUpdate}
 
 func (u *updater) restore(current string) {
 	rel, ready := update.Pending(current)
@@ -53,16 +49,18 @@ func previewUpdate() {
 	if err != nil {
 		fatal("Cannot create the preview folder: %v", err)
 	}
-	defer os.RemoveAll(dir)
+	remove := sync.OnceFunc(func() { os.RemoveAll(dir) })
+	desktop.OnShutdown(remove)
+	defer remove()
 	if err := os.Setenv("ZEE_CONFIG_DIR", dir); err != nil {
 		fatal("Cannot isolate the preview: %v", err)
 	}
 	updates.state = settings.UpdateState{Current: "0.5.0", Version: "0.5.1", Phase: "offer", Preview: true}
 	tray.OnCheckUpdate(openUpdate)
 	tray.SetUpdateTitle(updateLabel(updates.state))
-	quit := tray.Init()
+	tray.Init()
 	openUpdate()
-	<-quit
+	<-tray.Done()
 }
 
 func (u *updater) open() {
@@ -160,70 +158,13 @@ func (u *updater) restoreSaved(note string) bool {
 	return true
 }
 
-// Called with mu held, including while writing a complete message to the pipe.
 func (u *updater) show() {
-	if u.window != nil && u.window.Encode(settings.Reply{Show: true}) == nil {
-		return
-	}
-	exe, err := os.Executable()
-	if err == nil {
-		cmd := exec.Command(filepath.Join(filepath.Dir(exe), "zee-settings"), "-from-zee", "-update")
-		err = u.start(cmd)
-	}
-	if err != nil {
-		go alert.Warn("Could not open Zee Update.\n\n" + err.Error())
-	}
-}
-
-func (u *updater) start(cmd *exec.Cmd) error {
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		in.Close()
-		return err
-	}
-	tail := &tailWriter{max: settingsStderrMax}
-	cmd.Stderr = tail
-	if err := cmd.Start(); err != nil {
-		in.Close()
-		out.Close()
-		return err
-	}
-	enc := json.NewEncoder(in)
-	u.window = enc
-	go func() {
-		sc := bufio.NewScanner(out)
-		for sc.Scan() {
-			var req settings.Request
-			if json.Unmarshal(sc.Bytes(), &req) != nil || req.Update == "" {
-				continue
-			}
-			u.mu.Lock()
-			if u.window != enc {
-				u.mu.Unlock()
-				break
-			}
-			u.action(req.Update)
-			err := enc.Encode(settings.Reply{ID: req.ID, Update: &u.state})
-			u.mu.Unlock()
-			if err != nil {
-				break
-			}
-		}
-		in.Close()
-		if err := cmd.Wait(); err != nil {
-			log.Errorf("update window: %v %s", err, tail.buf)
-		}
+	u.window(func(op string) settings.UpdateState {
 		u.mu.Lock()
-		if u.window == enc {
-			u.window = nil
-		}
-		u.mu.Unlock()
-	}()
-	return nil
+		defer u.mu.Unlock()
+		u.action(op)
+		return u.state
+	})
 }
 
 func (u *updater) phase(phase string) {

@@ -66,7 +66,7 @@ HOST          := $(or $(GOOS),$(shell uname -s | tr A-Z a-z))/$(or $(GOARCH),$(s
 # engine's cache key below and the SHA-256 of the archives that package links.
 # go hashes every header in a package directory, so a pin, patch or source
 # change recompiles and relinks exactly the packages that link that engine,
-# and leaves every other cgo package (Wails, malgo, systray, …) cached. The
+# and leaves every other cgo package (Wails, malgo, …) cached. The
 # ZEE_*_BASE define in each cgo wrapper still keys a plain go build to the pin
 # (TestCgoPins keeps those equal to the pins here).
 ifeq ($(HOST),darwin/arm64)
@@ -212,9 +212,7 @@ pin_header = \
 	h="static const char zee_pin_gen[] __attribute__((used)) = \"$$key-$$(cat $(2) | shasum -a 256 | cut -c1-64)\";"; \
 	[ "$$(cat $(1)/pin_gen.h 2>/dev/null)" = "$$h" ] || echo "$$h" > $(1)/pin_gen.h
 
-# zee-settings is the settings window the tray's Settings… opens; zee looks
-# for it next to its own binary. Both link in parallel. Dev builds are stripped
-# like release builds (-s -w); DEBUG=1 keeps the DWARF a debugger needs.
+# Dev builds are stripped like release builds. DEBUG=1 keeps DWARF.
 GO_LDFLAGS := -X main.version=$(VERSION)$(if $(DEBUG),, -s -w)
 # Only the packaged app needs the optional Rust runtime.
 .PHONY: app-build tinyasr-lib
@@ -226,9 +224,7 @@ app-build: tinyasr-lib
 app-build: GO_LDFLAGS = -s -w -extldflags=-Wl,-dead_strip -X main.version=$(VERSION)
 app-build: APP_TAGS = tinyasr
 build app-build: libs download-models
-	$(CGO_ENV) go build -tags "$(APP_TAGS)" -ldflags="$(GO_LDFLAGS)" -o zee & zee=$$!; \
-	$(CGO_ENV) go build -tags "production $(APP_TAGS)" -ldflags="$(GO_LDFLAGS)" -o zee-settings ./cmd/zee-settings; s=$$?; \
-	wait $$zee && exit $$s
+	$(CGO_ENV) go build -tags "production $(APP_TAGS)" -ldflags="$(GO_LDFLAGS)" -o zee
 
 # The engine archives every cgo build links. whisper-lib and llama-lib each
 # need only parakeet-lib, so they build side by side. A first checkout inits
@@ -508,7 +504,7 @@ check-dmg:
 	ZEE_TEST_DMG="$(CURDIR)/Zee-$(VERSION).dmg" ZEE_TEST_VERSION="$(VERSION)" $(CGO_ENV) go test -count=1 -v -run '^Test(StageReleaseDMG|RejectBadDownload|RestartFailureRestoresApp|FailedRollbackSurvivesNextUpdate)$$' ./update
 
 clean:
-	rm -f zee zee-settings Zee-*.dmg
+	rm -f zee Zee-*.dmg
 
 bump-version:
 	@branch=$$(git rev-parse --abbrev-ref HEAD); \

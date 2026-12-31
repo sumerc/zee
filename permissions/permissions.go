@@ -8,6 +8,16 @@
 // functions report "granted"/"trusted" so callers stay platform-neutral.
 package permissions
 
+// ManageMicrophone uses the system prompt once. After the user has
+// answered, only System Settings can change the grant.
+func ManageMicrophone() {
+	if MicrophoneStatus() == MicNotDetermined {
+		RequestMicrophone()
+	} else {
+		OpenMicrophoneSettings()
+	}
+}
+
 // MicStatus is the microphone authorization state.
 type MicStatus int
 

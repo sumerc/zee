@@ -1,10 +1,10 @@
-// Run with node --test cmd/zee-settings/setup.test.cjs. Exercise the actual
+// Run with node --test desktop/setup.test.cjs. Exercise the actual
 // setup handlers against a fake permission, input and recording service.
 const assert = require("node:assert/strict");
 const {test} = require("node:test");
 const vm = require("node:vm");
 const fs = require("node:fs");
-const source = fs.readFileSync(__dirname + "/setup.js", "utf8");
+const source = ["permissions.js","setup.js"].map(f => fs.readFileSync(__dirname + "/" + f, "utf8")).join("\n");
 
 async function open({draft, granted = true, devices = ["USB"], search = ""} = {}) {
   const controls = {}, calls = [];
