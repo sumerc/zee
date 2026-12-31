@@ -14,6 +14,14 @@ import (
 // captureTimeout bounds how long CaptureLocal waits for the user to press a chord.
 const captureTimeout = 20 * time.Second
 
+// CaptureLocal accepts a shortcut only in the window that requested it.
+func CaptureLocal(cancel <-chan struct{}, window int) (Combo, error) {
+	if window <= 0 {
+		return Combo{}, ErrCaptureCanceled
+	}
+	return capture(cancel, window)
+}
+
 // DefaultLongPress separates the two press styles: held longer = push-to-talk
 // (release stops), shorter = toggle (next tap stops).
 const DefaultLongPress = 350 * time.Millisecond

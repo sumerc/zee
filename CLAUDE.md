@@ -13,7 +13,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Build & Run
 
 ```bash
-make build                            # build zee + zee-settings (stripped; DEBUG=1 keeps DWARF)
+make build                            # build zee (stripped; DEBUG=1 keeps DWARF)
 make app                              # build macOS DMG (binary + icns + .app bundle)
 GROQ_API_KEY=xxx ./zee                # run (hold Option+Space to record)
 ```
@@ -99,8 +99,8 @@ Option+Space keydown → record audio → encode (mode-based) → API call → c
 **Files:**
 - `main.go` - hotkey handling, audio capture, recording logic, panic recovery
 - `tray/` - system tray icon and its menu: status, record, copy/save the last recording, **Settings…**, updates, quit
-- `cmd/zee-settings/` - the settings window (Wails v3; WebKitGTK on Linux), its own process next to the zee binary (in Zee.app: `Contents/MacOS/zee-settings`). The tray's Settings… starts it with `-from-zee` (required; it quits when zee does) and it is single-instance. zee is the only writer of config.json and credentials.json: the window sends each change to zee on its stdout, zee applies it on the record loop between record cycles, saves once and sends back the settings to show on the window's stdin (`settings/` holds the change and its line protocol). The window downloads local models through `localmodel`'s per-model download jobs
-- `settings/` - the settings window's changes: `Change`, `Apply` (check + apply to a `config.Settings`; a key goes to credentials.json), the `Request`/`Reply` lines between the window and zee, and `RunTest`, the window's Test button, which zee runs on its own post-processing state (a resident local model is not loaded a second time in the window)
+- `desktop/` - one Wails v3 application owns AppKit and hosts Setup, Settings and Update. Each window has its own in-process HTTP routes. Setup closes and can resume from a draft. Settings and Update hide on close.
+- `settings/` - validates changes and runs the post-processing test. The record loop applies changes between dictation cycles and saves the corrected settings once. Tests use the resident model outside the record loop.
 - `encoder/` - AudioEncoder interface, FLAC, MP3, and Adaptive implementations
 - `transcriber/` - STT providers (Groq, OpenAI, Deepgram, Mistral, ElevenLabs) with shared TracedClient for HTTP timing metrics
 - `hotkey/` - global hotkey registration (Option+Space) with platform-specific backends

@@ -1,17 +1,17 @@
-package main
+package desktop
 
 import (
-	"bufio"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"zee/audio"
 	"zee/config"
 	"zee/hotkey"
 	"zee/localmodel"
@@ -21,59 +21,44 @@ import (
 )
 
 // post sends one change to the API and returns the status and body.
-func post(t *testing.T, body string) (int, string) {
+func (ui *page) post(t *testing.T, body string) (int, string) {
 	t.Helper()
 	w := httptest.NewRecorder()
-	api().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/change", strings.NewReader(body)))
+	ui.api().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/change", strings.NewReader(body)))
 	return w.Code, w.Body.String()
 }
 
-// fakeZee stands in for zee on the window's pipe: it sends s, then applies
-// each change as zee does (settings.Apply, then run for what the engine
-// corrects) and answers with the result. A test request goes to test, or
-// with test nil, to settings.RunTest on s, as zee runs it.
-func fakeZee(t *testing.T, s config.Settings, run func(*config.Settings), test func(settings.Test) settings.TestResult) {
-	reqR, reqW := io.Pipe() // window → zee
-	repR, repW := io.Pipe() // zee → window
-	zee = connect(repR, reqW, nil, func() {})
-	if test == nil {
-		test = func(tt settings.Test) settings.TestResult { return settings.RunTest(s.PostTranscribe, "", tt) }
-	}
-	go func() {
-		enc := json.NewEncoder(repW)
-		enc.Encode(settings.Reply{Settings: s})
-		sc := bufio.NewScanner(reqR)
-		for sc.Scan() {
-			var req settings.Request
-			json.Unmarshal(sc.Bytes(), &req)
-			if req.Test != nil {
-				res := test(*req.Test)
-				enc.Encode(settings.Reply{ID: req.ID, Test: &res})
-				continue
-			}
-			r := settings.Reply{ID: req.ID}
-			next := s
-			if err := settings.Apply(&next, req.Change); err != nil {
-				r.Err = err.Error()
-			} else {
-				if run != nil {
-					run(&next)
-				}
-				s = next
-			}
-			r.Settings = s
-			enc.Encode(r)
+func fakeZee(s config.Settings, run func(*config.Settings)) *page {
+	ui := &page{}
+	ui.Current = func() config.Settings { return s }
+	ui.Edit = func(c settings.Change) error {
+		next := s
+		if err := settings.Apply(&next, c); err != nil {
+			return err
 		}
-	}()
-	t.Cleanup(func() { repW.Close(); reqR.Close() })
+		if run != nil {
+			run(&next)
+		}
+		s = next
+		return nil
+	}
+	ui.Test = func(tt settings.Test) settings.TestResult { return settings.RunTest(s.PostTranscribe, "", tt) }
+	return ui
+}
+
+func setupStatus(a setup.Action) (setup.Progress, error) {
+	if a.Op != "status" {
+		return setup.Progress{}, hotkey.ErrCaptureCanceled
+	}
+	return setup.Progress{Mic: "granted"}, nil
 }
 
 // postTest presses Test: it posts body to /api/test and returns the result
 // the page shows.
-func postTest(t *testing.T, body string) settings.TestResult {
+func (ui *page) postTest(t *testing.T, body string) settings.TestResult {
 	t.Helper()
 	w := httptest.NewRecorder()
-	api().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/test", strings.NewReader(body)))
+	ui.api().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/test", strings.NewReader(body)))
 	var r settings.TestResult
 	if err := json.Unmarshal(w.Body.Bytes(), &r); w.Code != 200 || err != nil {
 		t.Fatalf("test: %d %s", w.Code, w.Body)
@@ -89,11 +74,11 @@ func TestChangeGoesToZee(t *testing.T) {
 	t.Setenv("ZEE_CONFIG_DIR", dir)
 	config.SetDir("")
 	keep := hotkey.Combo{Mods: []string{"ctrl"}, Key: 2, Label: "kept"}
-	fakeZee(t, config.Settings{Hotkey: keep}, func(s *config.Settings) {
+	ui := fakeZee(config.Settings{Hotkey: keep}, func(s *config.Settings) {
 		s.Hotkey = keep // zee could not register the new one
-	}, nil)
+	})
 
-	code, body := post(t, `{"hotkey":{"mods":["alt"],"key":4,"label":"new"},"auto_paste":true}`)
+	code, body := ui.post(t, `{"hotkey":{"mods":["alt"],"key":4,"label":"new"},"auto_paste":true}`)
 	var st state
 	if err := json.Unmarshal([]byte(body), &st); code != 200 || err != nil {
 		t.Fatalf("change: %d %s", code, body)
@@ -104,7 +89,7 @@ func TestChangeGoesToZee(t *testing.T) {
 	if left, _ := os.ReadDir(dir); len(left) != 0 {
 		t.Errorf("the window wrote %v", left)
 	}
-	if code, body := post(t, `{"profile":{"name":"gone","prompt":"x"}}`); code != 400 || !strings.Contains(body, "No profile") {
+	if code, body := ui.post(t, `{"profile":{"name":"gone","prompt":"x"}}`); code != 400 || !strings.Contains(body, "No profile") {
 		t.Errorf("refused change: %d %q, want 400 with zee's reason", code, body)
 	}
 }
@@ -117,7 +102,7 @@ func TestKeys(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ZEE_CONFIG_DIR", dir)
 	config.SetDir("")
-	fakeZee(t, config.Settings{}, nil, nil)
+	ui := fakeZee(config.Settings{}, nil)
 	set := func(body string) bool {
 		var st state
 		if err := json.Unmarshal([]byte(body), &st); err != nil {
@@ -132,7 +117,7 @@ func TestKeys(t *testing.T) {
 		return false
 	}
 
-	code, body := post(t, `{"key":{"provider":"groq","value":" gsk_secret "}}`)
+	code, body := ui.post(t, `{"key":{"provider":"groq","value":" gsk_secret "}}`)
 	if code != 200 || !set(body) || strings.Contains(body, "gsk_secret") {
 		t.Fatalf("save: %d, set %v, key in body %v", code, set(body), strings.Contains(body, "gsk_secret"))
 	}
@@ -140,24 +125,24 @@ func TestKeys(t *testing.T) {
 		t.Errorf("stored key %q, want it trimmed", got)
 	}
 	long := "gsk_" + strings.Repeat("x", 40) + "a1b2"
-	if _, body := post(t, `{"key":{"provider":"groq","value":"`+long+`"}}`); strings.Contains(body, long) || !strings.Contains(body, "gsk_…a1b2") {
+	if _, body := ui.post(t, `{"key":{"provider":"groq","value":"`+long+`"}}`); strings.Contains(body, long) || !strings.Contains(body, "gsk_…a1b2") {
 		t.Errorf("long key: the page gets the key, or no gsk_…a1b2 hint")
 	}
 	rec := httptest.NewRecorder()
-	api().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/key?provider=groq", nil))
+	ui.api().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/key?provider=groq", nil))
 	if rec.Body.String() != long {
 		t.Errorf("GET /api/key: %q, want the saved key", rec.Body.String())
 	}
-	if _, body := post(t, `{"key":{"provider":"groq","value":""}}`); set(body) {
+	if _, body := ui.post(t, `{"key":{"provider":"groq","value":""}}`); set(body) {
 		t.Error("remove: still set")
 	}
-	if code, _ := post(t, `{"key":{"provider":"parakeet","value":"x"}}`); code != 400 {
+	if code, _ := ui.post(t, `{"key":{"provider":"parakeet","value":"x"}}`); code != 400 {
 		t.Errorf("local provider: %d, want 400", code)
 	}
 
 	bad := []byte("{not json")
 	os.WriteFile(filepath.Join(dir, "credentials.json"), bad, 0o600)
-	if code, _ := post(t, `{"key":{"provider":"groq","value":"x"}}`); code != 400 {
+	if code, _ := ui.post(t, `{"key":{"provider":"groq","value":"x"}}`); code != 400 {
 		t.Errorf("unreadable file: %d, want 400", code)
 	}
 	if b, _ := os.ReadFile(filepath.Join(dir, "credentials.json")); string(b) != string(bad) {
@@ -174,42 +159,31 @@ func TestTestEngine(t *testing.T) {
 	if err := settings.Apply(&s, settings.Change{Command: &settings.CommandEdit{Name: "echo", New: true, Line: "printf done"}}); err != nil {
 		t.Fatal(err)
 	}
-	fakeZee(t, s, nil, nil)
-	if r := postTest(t, `{"provider":"command","model":"echo"}`); r.Error != "" || r.Output != "done" || r.Path == "" || r.Profile != "clean" {
+	ui := fakeZee(s, nil)
+	if r := ui.postTest(t, `{"provider":"command","model":"echo"}`); r.Error != "" || r.Output != "done" || r.Path == "" || r.Profile != "clean" {
 		t.Errorf("test the saved command: %+v", r)
 	}
-	if r := postTest(t, `{"provider":"command","model":"echo","line":"printf other"}`); r.Error != "" || r.Output != "other" {
+	if r := ui.postTest(t, `{"provider":"command","model":"echo","line":"printf other"}`); r.Error != "" || r.Output != "other" {
 		t.Errorf("test printf: %+v", r)
 	}
-	if r := postTest(t, `{"provider":"command","model":"echo","line":"no-such-program-zee"}`); !strings.Contains(r.Error, "not found") {
+	if r := ui.postTest(t, `{"provider":"command","model":"echo","line":"no-such-program-zee"}`); !strings.Contains(r.Error, "not found") {
 		t.Errorf("test missing program: %+v", r)
 	}
 }
 
-// TestTestRunsInZee: the window never runs a test itself (that would load
-// a local model a second time, beside zee's): zee gets the profile and model
-// the page shows, and the page shows zee's answer. The answer leaves the
-// settings the window shows as they were.
+// The page sends the selected profile and model to the engine and shows its result.
 func TestTestRunsInZee(t *testing.T) {
-	t.Setenv("ZEE_CONFIG_DIR", t.TempDir())
-	config.SetDir("")
-	var s config.Settings
-	if err := settings.Apply(&s, settings.Change{Command: &settings.CommandEdit{Name: "echo", New: true, Line: "printf done"}}); err != nil {
-		t.Fatal(err)
-	}
 	var got []settings.Test
-	fakeZee(t, s, nil, func(tt settings.Test) settings.TestResult {
+	ui := &page{}
+	ui.Test = func(tt settings.Test) settings.TestResult {
 		got = append(got, tt)
 		return settings.TestResult{Profile: "zee", Output: "from zee"}
-	})
-	if r := postTest(t, `{"active":"clean","provider":"command","model":"echo"}`); r.Output != "from zee" || r.Profile != "zee" {
+	}
+	if r := ui.postTest(t, `{"active":"clean","provider":"command","model":"echo"}`); r.Output != "from zee" || r.Profile != "zee" {
 		t.Errorf("page shows %+v, want zee's answer: the window ran the test itself", r)
 	}
 	if want := (settings.Test{Active: "clean", Provider: "command", Model: "echo"}); len(got) != 1 || got[0] != want {
 		t.Errorf("zee got %+v, want [%+v]", got, want)
-	}
-	if c := cfg().PostTranscribe.Commands["echo"]; len(c.Argv) == 0 {
-		t.Errorf("after the test the window shows settings %+v, want zee's", cfg())
 	}
 }
 
@@ -233,10 +207,9 @@ func ptr[T any](v T) *T { return &v }
 // TestApplyPins: a setting zee's command line set shows its flag's value and
 // the flag, not what config.json has.
 func TestApplyPins(t *testing.T) {
-	defer func() { pins = map[string]string{} }()
-	pins = map[string]string{"save_recordings": "true", "language": "tr", "provider": "groq", "model": "m"}
+	pins := map[string]string{"save_recordings": "true", "language": "tr", "provider": "groq", "model": "m"}
 	st := state{Language: "en", Provider: "parakeet", Model: "x"}
-	applyPins(&st)
+	applyPins(&st, pins)
 	if !st.SaveRecordings || st.Language != "tr" || st.Provider != "groq" || st.Model != "m" {
 		t.Errorf("state = %+v, want the pinned values", st)
 	}
@@ -247,10 +220,9 @@ func TestApplyPins(t *testing.T) {
 
 // TestApplyPinsHints: -no-hints (or -hints) pins the hints row with that flag.
 func TestApplyPinsHints(t *testing.T) {
-	defer func() { pins = map[string]string{} }()
-	pins = map[string]string{"hints": "-no-hints"}
+	pins := map[string]string{"hints": "-no-hints"}
 	var st state
-	applyPins(&st)
+	applyPins(&st, pins)
 	if st.Pinned["hints"] != "-no-hints" {
 		t.Errorf("Pinned = %v, want hints locked by -no-hints", st.Pinned)
 	}
@@ -267,8 +239,8 @@ func TestOpenHints(t *testing.T) {
 	openFile = func(path string) error { opened = path; return nil }
 	defer func() { openFile = real }()
 	w := httptest.NewRecorder()
-	api().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/open-hints", nil))
-	if w.Code != 200 {
+	(&page{}).api().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/open-hints", nil))
+	if w.Code != http.StatusNoContent {
 		t.Fatalf("open-hints: %d %s", w.Code, w.Body)
 	}
 	if want := filepath.Join(dir, "hints.txt"); opened != want {
@@ -283,10 +255,9 @@ func TestOpenHints(t *testing.T) {
 }
 
 func TestSetupHasNoModelConfiguration(t *testing.T) {
-	fakeZee(t, config.Settings{Device: "Test mic", Provider: "groq", Language: "tr", AutoPaste: true}, nil, nil)
-	setupMode = true
-	defer func() { setupMode = false }()
-	s := current()
+	ui := fakeZee(config.Settings{Device: "Test mic", Provider: "groq", Language: "tr", AutoPaste: true}, nil)
+	ui.setup = setupStatus
+	s := ui.current()
 	if !s.Hotkey.Equal(hotkey.DefaultCombo()) || s.Hotkey.Label != "⌥Space" {
 		t.Fatalf("initial shortcut = %+v, want Option + Space", s.Hotkey)
 	}
@@ -299,10 +270,12 @@ func TestSetupHasNoModelConfiguration(t *testing.T) {
 	}
 	for _, req := range []*http.Request{
 		httptest.NewRequest(http.MethodPost, "/api/download", nil),
+		httptest.NewRequest(http.MethodGet, "/api/permissions", nil),
+		httptest.NewRequest(http.MethodPost, "/api/permissions/dismiss", nil),
 		httptest.NewRequest(http.MethodGet, "/api/downloads", nil),
 	} {
 		rec := httptest.NewRecorder()
-		api().ServeHTTP(rec, req)
+		ui.api().ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("setup accepted %s: %d", req.URL, rec.Code)
 		}
@@ -310,42 +283,44 @@ func TestSetupHasNoModelConfiguration(t *testing.T) {
 }
 
 func TestWindowShortcutRecorder(t *testing.T) {
-	original := captureShortcut
-	defer func() { captureShortcut, setupMode = original, false }()
 	want := hotkey.Combo{Mods: []string{"ctrl", "option"}, Key: 40, Label: "⌃⌥K"}
 	for _, setup := range []bool{true, false} {
-		setupMode = setup
-		// Setup must capture in the helper even with no parent connection.
-		// Settings asks the parent to pause/resume, then saves separately.
+		ui := fakeZee(config.Settings{}, nil)
+		var pauses []bool
+		ui.PauseShortcut = func(pause bool) error { pauses = append(pauses, pause); return nil }
 		if setup {
-			zee = nil
-		} else {
-			fakeZee(t, config.Settings{}, nil, nil)
+			ui.setup = setupStatus
 		}
-		mux := api()
+		mux := ui.api()
 		record := func() *httptest.ResponseRecorder {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/shortcut", nil))
 			return rec
 		}
-		captureShortcut = func(<-chan struct{}) (hotkey.Combo, error) {
+		ui.captureShortcut = func(<-chan struct{}) (hotkey.Combo, error) {
 			return hotkey.Combo{}, hotkey.ErrCaptureCanceled
 		}
 		if rec := record(); rec.Code != http.StatusNoContent || rec.Body.Len() > 0 {
 			t.Fatalf("cancel: %d %s", rec.Code, rec.Body)
 		}
-		captureShortcut = func(<-chan struct{}) (hotkey.Combo, error) { return want, nil }
+		ui.captureShortcut = func(<-chan struct{}) (hotkey.Combo, error) { return want, nil }
 		rec := record()
 		var got hotkey.Combo
 		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || !got.Equal(want) || got.Label != want.Label {
 			t.Fatalf("record: %d %s", rec.Code, rec.Body)
 		}
+		if setup && len(pauses) > 0 {
+			t.Fatal("setup touched the global binding")
+		}
 		if !setup {
-			if !zee.get().Hotkey.IsZero() {
+			if !slices.Equal(pauses, []bool{true, false, true, false}) {
+				t.Fatal(pauses)
+			}
+			if !ui.Current().Hotkey.IsZero() {
 				t.Fatal("recording saved the shortcut before confirmation")
 			}
-			code, body := post(t, `{"hotkey":`+rec.Body.String()+`}`)
-			if code != http.StatusOK || !zee.get().Hotkey.Equal(want) {
+			code, body := ui.post(t, `{"hotkey":`+rec.Body.String()+`}`)
+			if code != http.StatusOK || !ui.Current().Hotkey.Equal(want) {
 				t.Fatalf("save: %d %s", code, body)
 			}
 		}
@@ -357,9 +332,9 @@ func TestCleanupPickerLabel(t *testing.T) {
 		t.Skip("local cleanup unavailable")
 	}
 	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
-	fakeZee(t, config.Settings{}, nil, nil)
+	ui := fakeZee(config.Settings{}, nil)
 	m, _ := localmodel.ByID(localmodel.IDGemma4E2B)
-	for _, c := range current().PostChoices {
+	for _, c := range ui.current().PostChoices {
 		if c.Model == m.ID {
 			if c.Label != m.Label+" · "+m.HumanSize() || strings.Contains(c.Note, m.HumanSize()) {
 				t.Fatalf("unexpected picker entry %+v", c)
@@ -371,10 +346,8 @@ func TestCleanupPickerLabel(t *testing.T) {
 }
 
 func TestSetupWindow(t *testing.T) {
-	setupMode = true
-	defer func() { setupMode = false }()
-	handler := api()
-	for _, path := range []string{"/setup.html?test", "/setup.js", "/picker.js", "/settings.css", "/icon.png"} {
+	handler := (&page{setup: setupStatus}).api()
+	for _, path := range []string{"/setup.html?test", "/setup.js", "/permissions.js", "/picker.js", "/settings.css", "/icon.png"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
@@ -386,34 +359,36 @@ func TestSetupWindow(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatal("setup should not expose saved keys")
 	}
-	reqR, reqW := io.Pipe()
-	repR, repW := io.Pipe()
-	defer reqR.Close()
-	defer repW.Close()
-	zee = connect(repR, reqW, nil, func() {})
-	go func() {
-		enc := json.NewEncoder(repW)
-		enc.Encode(settings.Reply{Settings: config.Settings{Language: "tr"}})
-		var req settings.Request
-		if json.NewDecoder(reqR).Decode(&req) != nil || req.Setup == nil || req.Setup.Op != "status" {
-			repW.Close()
-			return
-		}
-		enc.Encode(settings.Reply{ID: req.ID, Setup: &setup.Progress{Mic: "granted"}})
-	}()
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(`{"Op":"status"}`)))
 	var result setup.Progress
-	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil || result.Mic != "granted" || cfg().Language != "tr" {
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil || result.Mic != "granted" {
 		t.Fatalf("setup status: %d %s", rec.Code, rec.Body)
 	}
 }
 
+func TestSettingsEmptyLists(t *testing.T) {
+	mics() // initialize the shared context before substituting a Mac with no inputs
+	original := audioCtx
+	audioCtx = &audio.FakeContext{}
+	defer func() { audioCtx = original }()
+	ui := fakeZee(config.Settings{PostTranscribe: config.PostTranscribe{
+		Profiles: map[string]config.Profile{}, Commands: map[string]config.Command{},
+	}}, nil)
+	st := ui.current()
+	if st.Devices == nil || len(st.Devices) != 0 || st.Profiles == nil || len(st.Profiles) > 0 {
+		t.Fatal("Settings needs arrays even when there are no devices or profiles")
+	}
+}
+
 func TestUpdateWindowAPI(t *testing.T) {
-	oldMode, oldZee := updateMode, zee
-	defer func() { updateMode, zee = oldMode, oldZee }()
-	updateMode = true
-	h := api()
+	p := page{update: func(op string) settings.UpdateState {
+		if op != "status" {
+			t.Fatalf("unexpected update operation %s", op)
+		}
+		return settings.UpdateState{Phase: "ready", Version: "v1.2.3"}
+	}}
+	h := p.api()
 	for _, path := range []string{"/update.html", "/icon.png", "/settings.css"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -428,24 +403,102 @@ func TestUpdateWindowAPI(t *testing.T) {
 			t.Fatalf("update window exposed %s", path)
 		}
 	}
-	reqR, reqW := io.Pipe()
-	repR, repW := io.Pipe()
-	defer reqR.Close()
-	defer repW.Close()
-	zee = connect(repR, reqW, nil, func() {})
-	go func() {
-		var req settings.Request
-		if json.NewDecoder(reqR).Decode(&req) != nil || req.Update != "status" {
-			repW.Close()
-			return
-		}
-		json.NewEncoder(repW).Encode(settings.Reply{ID: req.ID, Update: &settings.UpdateState{Phase: "ready", Version: "v1.2.3"}})
-	}()
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/update/status", nil))
 	var got settings.UpdateState
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Phase != "ready" || got.Version != "v1.2.3" {
 		t.Fatalf("update status %d %s", rec.Code, rec.Body)
+	}
+	hidden := false
+	p.hideUpdate = func() { hidden = true }
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/update/hide", nil))
+	if !hidden || rec.Code != http.StatusNoContent {
+		t.Fatalf("update hide %v, status %d", hidden, rec.Code)
+	}
+}
+
+func TestSettingsPermissions(t *testing.T) {
+	original := hasAccessibility
+	defer func() { hasAccessibility = original }()
+	hasAccessibility = func() bool {
+		t.Error("checked Accessibility with Auto-paste pinned off")
+		return true
+	}
+	ui := fakeZee(config.Settings{AutoPaste: true}, nil)
+	ui.Pins = map[string]string{"auto_paste": "false"}
+	if s := ui.current(); s.AccessibilityPane == "" || s.AutoPaste {
+		t.Fatal("Settings must use the current pane name and effective Auto-paste setting")
+	}
+	var panel []bool
+	ui.dragPanel = func(show bool) { panel = append(panel, show) }
+	h := ui.api()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/permissions", nil))
+	var access struct {
+		Mic           string
+		Accessibility bool
+	}
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &access) != nil || access.Mic == "" || access.Accessibility || len(panel) != 0 {
+		t.Fatalf("permission status with Auto-paste off: %d %s panel=%v", rec.Code, rec.Body, panel)
+	}
+	for _, test := range []struct {
+		method, path string
+		status       int
+	}{
+		{"GET", "/permissions.js", 200},
+		{"POST", "/api/permissions/dismiss", 204},
+		{"POST", "/api/permissions/record", 404},
+		{"POST", "/api/permissions/finish", 404},
+	} {
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(test.method, test.path, nil))
+		if rec.Code != test.status {
+			t.Errorf("%s %s: %d", test.method, test.path, rec.Code)
+		}
+	}
+	if !slices.Equal(panel, []bool{false}) {
+		t.Fatalf("panel=%v", panel)
+	}
+}
+
+func TestPermissionButtons(t *testing.T) {
+	originalAX, originalOpen, originalMic := hasAccessibility, openAccessibility, manageMicrophone
+	defer func() { hasAccessibility, openAccessibility, manageMicrophone = originalAX, originalOpen, originalMic }()
+	var calls []string
+	var trusted bool
+	hasAccessibility = func() bool { return trusted }
+	openAccessibility = func() { calls = append(calls, "accessibility") }
+	manageMicrophone = func() { calls = append(calls, "microphone") }
+	ui := fakeZee(config.Settings{AutoPaste: true}, nil)
+	ui.dragPanel = func(show bool) {
+		if show {
+			calls = append(calls, "show")
+		} else {
+			calls = append(calls, "hide")
+		}
+	}
+	h := ui.api()
+	for _, tc := range []struct {
+		op               string
+		trusted, bundled bool
+		panel            string
+	}{
+		{"microphone", false, true, "hide"},
+		{"accessibility", false, true, "show"},
+		{"accessibility", true, true, "hide"},
+		{"accessibility", false, false, "hide"},
+	} {
+		trusted, calls = tc.trusted, nil
+		ui.bundlePermissions = tc.bundled
+		if ui.current().AppBundle != tc.bundled {
+			t.Fatal("permission guidance does not match launch context")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/permissions/"+tc.op, nil))
+		if rec.Code != 204 || !slices.Equal(calls, []string{tc.panel, tc.op}) {
+			t.Errorf("%s trusted=%t status=%d calls=%v", tc.op, trusted, rec.Code, calls)
+		}
 	}
 }
 
@@ -456,8 +509,8 @@ func TestTinyASRPicker(t *testing.T) {
 		}
 		t.Skip("requires TinyASR assets")
 	}
-	fakeZee(t, config.Settings{Provider: "parakeet", Model: "parakeet-110m-en", Language: "en"}, nil, nil)
-	st := current()
+	ui := fakeZee(config.Settings{Provider: "parakeet", Model: "parakeet-110m-en", Language: "en"}, nil)
+	st := ui.current()
 	if len(st.Providers) == 0 || st.Providers[0].Models[0].ID != "parakeet-110m-en" {
 		t.Fatal("Parakeet must lead the list")
 	}
@@ -485,7 +538,7 @@ func TestTinyASRPicker(t *testing.T) {
 		{`{"provider":"tinyasr","model":"tinyasr"}`, "tr"},
 		{`{"language":""}`, ""},
 	} {
-		code, body := post(t, step.edit)
+		code, body := ui.post(t, step.edit)
 		var shown state
 		if err := json.Unmarshal([]byte(body), &shown); code != 200 || err != nil || shown.Language != step.lang {
 			t.Fatalf("%s: %d language %q, %v", step.edit, code, shown.Language, err)
@@ -503,9 +556,9 @@ func TestTinyASRDownload(t *testing.T) {
 	if !ok {
 		t.Fatal("TinyASR not compiled in")
 	}
-	fakeZee(t, config.Settings{Provider: "parakeet", Model: localmodel.ID110mEN}, nil, nil)
+	ui := fakeZee(config.Settings{Provider: "parakeet", Model: localmodel.ID110mEN}, nil)
 	w := httptest.NewRecorder()
-	api().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/download", strings.NewReader(`{"id":"tinyasr"}`)))
+	ui.api().ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/download", strings.NewReader(`{"id":"tinyasr"}`)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("download: %d", w.Code)
 	}
@@ -526,7 +579,7 @@ func TestTinyASRDownload(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if !localmodel.Present(m) || current().Provider != "parakeet" {
+	if !localmodel.Present(m) || ui.current().Provider != "parakeet" {
 		t.Fatal("download failed or changed selection")
 	}
 }
@@ -537,8 +590,8 @@ func TestTinyASRDownloadOffer(t *testing.T) {
 		t.Skip("requires TinyASR build")
 	}
 	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
-	fakeZee(t, config.Settings{Provider: "parakeet", Model: localmodel.ID110mEN}, nil, nil)
-	for _, p := range current().Providers {
+	ui := fakeZee(config.Settings{Provider: "parakeet", Model: localmodel.ID110mEN}, nil)
+	for _, p := range ui.current().Providers {
 		if p.Name != m.Engine {
 			continue
 		}

@@ -144,9 +144,6 @@ func TestRecolor(t *testing.T) {
 	}
 }
 
-// TestRunTestOutputBounded: a command that writes more than the window reads
-// in one reply line comes back cut to maxTestText, at a character boundary,
-// so the reply still fits the window's 4 MiB line.
 func TestRunTestOutputBounded(t *testing.T) {
 	// Past the command's own output limit the command is stopped, and the
 	// error, not megabytes of text, goes back to the window.
@@ -154,7 +151,7 @@ func TestRunTestOutputBounded(t *testing.T) {
 	if r := RunTest(config.PostTranscribe{}, "", Test{Active: "clean", Line: &line}); !strings.Contains(r.Error, "wrote more than") || r.Output != "" {
 		t.Fatalf("runaway test: error %q, %d bytes of output; want the output-limit error", r.Error, len(r.Output))
 	}
-	line = "seq 100000" // about 590 KB: under that limit, over the reply's
+	line = "seq 100000" // about 590 KB: under that limit, over the display limit
 	r := RunTest(config.PostTranscribe{}, "", Test{Active: "clean", Line: &line})
 	if r.Error != "" {
 		t.Fatalf("test: %s", r.Error)
@@ -162,14 +159,6 @@ func TestRunTestOutputBounded(t *testing.T) {
 	if !strings.HasSuffix(r.Output, "…") || len(r.Output) > maxTestText+len("…") {
 		t.Errorf("output is %d bytes, want at most %d and a trailing …", len(r.Output), maxTestText+len("…"))
 	}
-	b, err := json.Marshal(Reply{ID: 1, Test: &r})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(b) >= 4<<20 {
-		t.Errorf("reply line is %d bytes, over the window's 4 MiB", len(b))
-	}
-
 	// "é" is two bytes: one starting at the last byte kept is dropped whole.
 	s := strings.Repeat("a", maxTestText-1) + "é"
 	if got := clipTest(s); got != strings.Repeat("a", maxTestText-1)+"…" {

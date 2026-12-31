@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,6 +32,36 @@ import (
 	"zee/update"
 )
 
+func fakeMicGrant(t *testing.T, status permissions.MicStatus) {
+	original := micStatus
+	micStatus = func() permissions.MicStatus { return status }
+	t.Cleanup(func() { micStatus = original })
+}
+
+func TestDeniedMicrophoneEndsSessionWithoutCapture(t *testing.T) {
+	fakeMicGrant(t, permissions.MicDenied)
+	ctx, err := audio.NewFakeContext("test/data/short.wav", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture, err := ctx.NewNamedCapture("blocked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer capture.Close()
+	ended := make(chan struct{})
+	isRecording.Store(true)
+	runSession(func() audio.CaptureDevice { return capture }, recSession{Ended: ended})
+	select {
+	case <-ended:
+	default:
+		t.Fatal("hotkey still waiting for denied session")
+	}
+	if isRecording.Load() || capture.(*audio.FakeCapture).Starts.Load() != 0 {
+		t.Fatal("denied session started capture or blocked the next recording")
+	}
+}
+
 // TestRecordSessionsBlocksDuringInference verifies the guard's missing half:
 // isRecording must stay true for the WHOLE record+transcribe cycle, not just
 // while recording. It drives the real recordSessions loop with a fake capture
@@ -42,6 +70,7 @@ import (
 // (a press while isRecording is true starts no new session), this proves a
 // hotkey press during inference is blocked.
 func TestRecordSessionsBlocksDuringInference(t *testing.T) {
+	fakeMicGrant(t, permissions.MicGranted)
 	audio.DisableBeep()
 	isRecording.Store(false)
 
@@ -110,6 +139,7 @@ func TestRecordSessionsBlocksDuringInference(t *testing.T) {
 // device (via getCapture) each iteration. With the old by-value behavior the
 // post-swap session still uses device A and this test fails.
 func TestRecordSessionsPicksUpDeviceSwitch(t *testing.T) {
+	fakeMicGrant(t, permissions.MicGranted)
 	audio.DisableBeep()
 	isRecording.Store(false)
 
@@ -531,6 +561,7 @@ func TestRecordingPostAuto(t *testing.T) {
 // the record loop once the cycle in progress (recording and inference) has
 // ended, and holds the cycle while it runs, so a press is denied meanwhile.
 func TestSettingsEditWaitsForCycle(t *testing.T) {
+	fakeMicGrant(t, permissions.MicGranted)
 	audio.DisableBeep()
 	isRecording.Store(false)
 	fake := transcriber.NewFake("hello", nil)
@@ -593,56 +624,104 @@ func (s *shortcutSpy) Register() error {
 	return nil
 }
 
-func TestBusyShortcutReplyKeepsRunningModel(t *testing.T) {
-	prev, pins := activeTranscriber, flagPins
-	activeTranscriber, flagPins = runningTinyASR{}, map[string]string{"provider": "tinyasr"}
-	defer func() { activeTranscriber, flagPins = prev, pins }()
-	defer isRecording.Store(isRecording.Swap(true))
-	var replies bytes.Buffer
-	request := strings.NewReader(`{"id":1,"shortcut_capture":true}`)
-	if err := serveSettings(request, &replies, windowSettings(config.Get()), nil, nil, nil); err != nil {
+func TestRemovedKeyRefreshesLiveProviderEvenWhenSettingsSaveFails(t *testing.T) {
+	config.SetDir(t.TempDir())
+	defer config.SetDir("")
+	if err := config.Load(); err != nil {
 		t.Fatal(err)
 	}
-	dec := json.NewDecoder(&replies)
-	var first, reply settings.Reply
-	if dec.Decode(&first) != nil || dec.Decode(&reply) != nil || reply.Err == "" || reply.Settings.Provider != "tinyasr" || reply.Settings.Model != "tinyasr" {
-		t.Fatal("busy shortcut reply lost the error or the running model")
+	if err := config.SetAPIKey("groq", "dummy"); err != nil {
+		t.Fatal(err)
+	}
+	builtWith := "unset"
+	transcriber.SetKeySource(func(provider string) string {
+		builtWith = config.APIKey(provider)
+		return builtWith
+	})
+	defer transcriber.SetKeySource(func(string) string { return "" })
+	previous := activeTranscriber
+	defer func() { activeTranscriber = previous }()
+	old := transcriber.NewGroq("dummy")
+	old.SetLanguage("tr")
+	old.SetModel(transcriber.ModelWhisperV3)
+	activeTranscriber = old
+
+	// Only config.json fails. The separate credentials file remains writable.
+	if err := os.Mkdir(config.SettingsPath(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	change := settings.Change{Key: &settings.KeyEdit{Provider: "groq"}}
+	if err := applyEdit(change, func(*config.Settings) {}); err == nil || config.HasAPIKey("groq") {
+		t.Fatal("expected a settings save failure after key removal")
+	}
+	if builtWith != "" || activeTranscriber == old || activeTranscriber.Name() != "groq" ||
+		activeTranscriber.GetLanguage() != "tr" || activeTranscriber.GetModel() != old.GetModel() {
+		t.Fatal("provider kept the removed key or lost its model or language")
 	}
 }
 
 func TestSettingsReleasesShortcutOnlyDuringCapture(t *testing.T) {
 	spy := &shortcutSpy{FakeHotkey: hotkey.NewFake()}
-	original := settingsHotkey
-	settingsHotkey = spy
-	defer func() { settingsHotkey = original }()
-	edits := make(chan func())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for f := range edits {
-			f()
-		}
-	}()
-	// First the window cancels normally. Then it exits while recording.
-	requests := strings.NewReader(`{"id":1,"shortcut_capture":true}
-{"id":2,"shortcut_capture":false}
-{"id":3,"shortcut_capture":true}`)
-	prev, pins := activeTranscriber, flagPins
-	activeTranscriber, flagPins = runningTinyASR{}, map[string]string{"provider": "tinyasr"}
-	defer func() { activeTranscriber, flagPins = prev, pins }()
-	var replies bytes.Buffer
-	err := serveSettings(requests, &replies, windowSettings(config.Get()), edits, nil, nil)
-	close(edits)
-	<-done
-	if err != nil || !slices.Equal(spy.events, []string{"pause", "restore", "pause", "restore"}) {
-		t.Fatalf("shortcut lifecycle %v, err %v", spy.events, err)
+	isRecording.Store(true)
+	ui := settingsUI(spy, nil)
+	err := ui.PauseShortcut(true)
+	isRecording.Store(false)
+	if err == nil {
+		t.Fatal("capturing while recording")
 	}
-	dec := json.NewDecoder(&replies)
-	for i := 0; i < 4; i++ {
-		var reply settings.Reply
-		if err := dec.Decode(&reply); err != nil || reply.Settings.Provider != "tinyasr" || reply.Settings.Model != "tinyasr" {
-			t.Fatalf("shortcut reply %d lost running model: %v", i, err)
+	for _, pause := range []bool{true, false} {
+		done := make(chan error, 1)
+		go func() { done <- ui.PauseShortcut(pause) }()
+		(<-settingsEdits)()
+		if err := <-done; err != nil {
+			t.Fatal(err)
 		}
+	}
+	if !slices.Equal(spy.events, []string{"pause", "restore"}) {
+		t.Fatal(spy.events)
+	}
+}
+
+func TestSettingsAutoReopenWaitsForRecordingLoop(t *testing.T) {
+	ui := settingsUI(nil, nil)
+	reopened := make(chan struct{})
+	go ui.WhenIdle(func() { close(reopened) })
+	select {
+	case <-reopened:
+		t.Fatal("Settings took focus during dictation")
+	case edit := <-settingsEdits:
+		edit()
+	case <-time.After(2 * time.Second):
+		t.Fatal("Settings did not queue the reopen")
+	}
+	select {
+	case <-reopened:
+	default:
+		t.Fatal("idle cycle did not reopen Settings")
+	}
+}
+
+func TestSettingsTestBypassesRecordingLoop(t *testing.T) {
+	config.SetDir(t.TempDir())
+	defer config.SetDir("")
+	if err := config.Load(); err != nil {
+		t.Fatal(err)
+	}
+	ui := settingsUI(nil, nil)
+	// Leave the record loop busy. An invalid command completes locally.
+	done := make(chan settings.TestResult, 1)
+	line := ""
+	go func() { done <- ui.Test(settings.Test{Line: &line}) }()
+	select {
+	case result := <-done:
+		if result.Error == "" {
+			t.Fatal("empty command should fail")
+		}
+	case edit := <-settingsEdits:
+		edit()
+		t.Fatal("post-processing test claimed the recording loop")
+	case <-time.After(2 * time.Second):
+		t.Fatal("post-processing test blocked")
 	}
 }
 
@@ -657,40 +736,21 @@ func TestSettingsEditsKeepWriteBacks(t *testing.T) {
 	}
 	kept := hotkey.Combo{Mods: []string{"ctrl"}, Key: 2, Label: "kept"}
 	run := func(s *config.Settings) { s.Hotkey = kept } // the new hotkey is rejected
-	edits := make(chan func())
-	defer close(edits)
-	go func() {
-		for f := range edits {
-			f()
-		}
-	}()
-	reqR, reqW := io.Pipe()
-	repR, repW := io.Pipe()
-	defer reqW.Close()
-	go serveSettings(reqR, repW, config.Get(), edits, func(c settings.Change) (config.Settings, error) { return applyEdit(c, run) }, nil)
-	dec := json.NewDecoder(repR)
-	read := func() settings.Reply {
-		var r settings.Reply
-		if err := dec.Decode(&r); err != nil {
+	send := func(body string) error {
+		var c settings.Change
+		if err := json.Unmarshal([]byte(body), &c); err != nil {
 			t.Fatal(err)
 		}
-		return r
+		done := make(chan error, 1)
+		go func() { done <- betweenRecordings(func() error { return applyEdit(c, run) }) }()
+		(<-settingsEdits)()
+		return <-done
 	}
-	if r := read(); r.ID != 0 || r.Settings.Language != config.Get().Language {
-		t.Fatalf("first reply %+v, want the settings at open", r)
+	if err := send(`{"hotkey":{"mods":["alt"],"key":4,"label":"new"},"auto_paste":false}`); err != nil {
+		t.Fatal(err)
 	}
-	send := func(id int, change string) settings.Reply {
-		fmt.Fprintf(reqW, "{\"id\":%d,\"change\":%s}\n", id, change)
-		return read()
-	}
-
-	r := send(1, `{"hotkey":{"mods":["alt"],"key":4,"label":"new"},"auto_paste":false}`)
-	if r.ID != 1 || r.Err != "" || r.Settings.Hotkey.Label != "kept" || r.Settings.AutoPaste {
-		t.Errorf("reply %+v, want auto_paste off and zee's hotkey", r)
-	}
-	fmt.Fprintln(reqW, "a line that is not a request")
-	if r := send(2, `{"language":"tr"}`); r.ID != 2 || r.Err != "" {
-		t.Errorf("reply %+v", r)
+	if err := send(`{"language":"tr"}`); err != nil {
+		t.Fatal(err)
 	}
 	if err := config.Load(); err != nil { // what is on disk
 		t.Fatal(err)
@@ -698,64 +758,14 @@ func TestSettingsEditsKeepWriteBacks(t *testing.T) {
 	if s := config.Get(); s.Hotkey.Label != "kept" || s.AutoPaste || s.Language != "tr" {
 		t.Errorf("config.json: hotkey %q, auto_paste %v, language %q; want kept, false, tr", s.Hotkey.Label, s.AutoPaste, s.Language)
 	}
-	if r := send(3, `{"profile":{"name":"gone","prompt":"x"}}`); r.ID != 3 || !strings.Contains(r.Err, "No profile") {
-		t.Errorf("refused change: %+v", r)
-	}
-}
-
-// TestSettingsTestOffLoop: the window's Test runs in zee, but neither on the
-// record loop nor in the request loop: while a slow test runs, a change is
-// still applied and answered, and the test's answer comes after it.
-func TestSettingsTestOffLoop(t *testing.T) {
-	config.SetDir(t.TempDir())
-	if err := config.Load(); err != nil {
-		t.Fatal(err)
-	}
-	edits := make(chan func())
-	defer close(edits)
-	go func() {
-		for f := range edits {
-			f()
-		}
-	}()
-	release := make(chan struct{})
-	got := make(chan settings.Test, 1)
-	test := func(tt settings.Test) settings.TestResult {
-		got <- tt
-		<-release // a command that takes a while
-		return settings.TestResult{Profile: tt.Active, Output: "rewritten"}
-	}
-	reqR, reqW := io.Pipe()
-	repR, repW := io.Pipe()
-	defer reqW.Close()
-	go serveSettings(reqR, repW, config.Get(), edits, func(c settings.Change) (config.Settings, error) { return applyEdit(c, func(*config.Settings) {}) }, test)
-	dec := json.NewDecoder(repR)
-	read := func() settings.Reply {
-		var r settings.Reply
-		if err := dec.Decode(&r); err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	read() // the settings at open
-
-	fmt.Fprintln(reqW, `{"id":1,"test":{"active":"clean","provider":"command","model":"x","line":"printf hi"}}`)
-	if tt := <-got; tt.Active != "clean" || tt.Provider != "command" || tt.Model != "x" || tt.Line == nil || *tt.Line != "printf hi" {
-		t.Errorf("test request %+v", tt)
-	}
-	fmt.Fprintln(reqW, `{"id":2,"change":{"language":"tr"}}`)
-	if r := read(); r.ID != 2 || r.Err != "" || r.Settings.Language != "tr" || r.Test != nil {
-		t.Fatalf("reply %+v, want the change answered while the test runs", r)
-	}
-	close(release)
-	if r := read(); r.ID != 1 || r.Test == nil || r.Test.Output != "rewritten" || r.Test.Profile != "clean" {
-		t.Errorf("test reply %+v", r)
+	if err := send(`{"profile":{"name":"gone","prompt":"x"}}`); err == nil || !strings.Contains(err.Error(), "No profile") {
+		t.Fatalf("refused change: %v", err)
 	}
 }
 
 // TestPinnedFlagsNotSaved: a setting zee's command line pinned (-lang tr,
 // -provider openai) runs as the flag set it, and reaches neither
-// config.json nor the window's reply, while the change itself is saved.
+// config.json nor the live settings, while the change itself is saved.
 func TestPinnedFlagsNotSaved(t *testing.T) {
 	config.SetDir(t.TempDir())
 	if err := config.Load(); err != nil {
@@ -777,15 +787,14 @@ func TestPinnedFlagsNotSaved(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"auto_paste":false}`), &c); err != nil {
 		t.Fatal(err)
 	}
-	reply, err := applyEdit(c, run)
-	if err != nil {
+	if err := applyEdit(c, run); err != nil {
 		t.Fatal(err)
 	}
 	if ran.Language != "tr" || ran.Provider != "openai" || !ran.SaveRecordings || ran.AutoPaste {
 		t.Errorf("running: %q/%q/%v/%v, want tr/openai/true/false", ran.Language, ran.Provider, ran.SaveRecordings, ran.AutoPaste)
 	}
-	if reply.Language != before.Language || reply.Provider != before.Provider || reply.SaveRecordings || reply.AutoPaste {
-		t.Errorf("reply: %q/%q/%v/%v, want %q/%q/false/false", reply.Language, reply.Provider, reply.SaveRecordings, reply.AutoPaste, before.Language, before.Provider)
+	if live := config.Get(); live.Language != before.Language || live.Provider != before.Provider || live.SaveRecordings || live.AutoPaste {
+		t.Errorf("live: %q/%q/%v/%v, want %q/%q/false/false", live.Language, live.Provider, live.SaveRecordings, live.AutoPaste, before.Language, before.Provider)
 	}
 	raw, err := os.ReadFile(config.SettingsPath())
 	if err != nil {
@@ -802,36 +811,17 @@ func TestPinnedFlagsNotSaved(t *testing.T) {
 	}
 }
 
-// TestServeSettingsLineTooLong: a request line over settingsLineMax stops
-// the reading, and serveSettings says why (openSettings then closes the
-// window's stdin).
-func TestServeSettingsLineTooLong(t *testing.T) {
-	config.SetDir(t.TempDir())
-	if err := config.Load(); err != nil {
-		t.Fatal(err)
-	}
-	line := `{"id":1,"change":{"profile":{"name":"x","prompt":"` + strings.Repeat("a", settingsLineMax) + `"}}}` + "\n"
-	err := serveSettings(strings.NewReader(line), io.Discard, config.Get(), nil, nil, nil)
-	if !errors.Is(err, bufio.ErrTooLong) {
-		t.Errorf("err = %v, want bufio.ErrTooLong", err)
-	}
-}
-
 func TestFirstRunCloseWithoutSaving(t *testing.T) {
 	config.SetDir(t.TempDir())
 	t.Setenv("ZEE_MODELS_DIR", t.TempDir())
 	if err := config.Load(); err != nil {
 		t.Fatal(err)
 	}
-	var out bytes.Buffer
-	ready, err := serveSetup(strings.NewReader("diagnostic\n"+`{"id":7,"setup":{"Op":"finish","Provider":"whisper","Model":"missing"}}`+"\n"), &out, config.Get(), &setup.Window{})
-	if err != nil || ready {
-		t.Fatalf("closed setup: ready=%v err=%v", ready, err)
-	}
-	dec := json.NewDecoder(&out)
-	var initial, reply settings.Reply
-	if dec.Decode(&initial) != nil || dec.Decode(&reply) != nil || !initial.Settings.AutoPaste || reply.ID != 7 || reply.Err == "" {
-		t.Fatalf("unexpected setup replies: %+v %+v", initial, reply)
+	session := new(setup.Window)
+	_, err := handleSetup(session)(setup.Action{Op: "finish"})
+	session.Close()
+	if err == nil || !config.Get().AutoPaste {
+		t.Fatal("unverified finish or missing defaults")
 	}
 	if _, err := os.Stat(config.SettingsPath()); !os.IsNotExist(err) {
 		t.Fatal("closing setup saved defaults")
@@ -843,15 +833,9 @@ func TestOnlyDisposableSetupCanDismissPreview(t *testing.T) {
 	defer func() { setupTest = old }()
 	for _, build := range []string{"", "yes"} {
 		setupTest = build
-		var out bytes.Buffer
-		ready, err := serveSetup(strings.NewReader(`{"id":8,"setup":{"Op":"dismiss"}}`+"\n"), &out, config.Settings{}, &setup.Window{})
-		if err != nil || ready {
-			t.Fatalf("preview started the tray or failed: %v", err)
-		}
-		dec := json.NewDecoder(&out)
-		var initial, reply settings.Reply
-		if dec.Decode(&initial) != nil || dec.Decode(&reply) != nil || reply.ID != 8 || (reply.Err == "") != (build == "yes") {
-			t.Fatalf("unexpected dismissal response for build %q: %+v", build, reply)
+		state, err := handleSetup(new(setup.Window))(setup.Action{Op: "dismiss"})
+		if state.Phase == "finished" || (err == nil) != (build == "yes") {
+			t.Fatalf("unexpected dismissal for %q: %v", build, err)
 		}
 	}
 }
@@ -915,8 +899,8 @@ func TestUpdateProgressAndInstallGate(t *testing.T) {
 }
 
 func TestUpdateNotificationWaitsForIdleAndIgnoresStaleResults(t *testing.T) {
-	var out bytes.Buffer
-	u := updater{window: json.NewEncoder(&out)}
+	shown := 0
+	u := updater{window: func(func(string) settings.UpdateState) { shown++ }}
 	u.state.Phase = "offer"
 	go u.notifyWhenIdle("offer")
 	take := func() func() {
@@ -930,20 +914,19 @@ func TestUpdateNotificationWaitsForIdleAndIgnoresStaleResults(t *testing.T) {
 		}
 	}
 	notify := take()
-	if out.Len() != 0 {
+	if shown != 0 {
 		t.Fatal("update stole focus before dictation finished")
 	}
 	u.state.Phase = "downloading"
 	notify()
-	if out.Len() != 0 {
+	if shown != 0 {
 		t.Fatal("showed an obsolete offer after download started")
 	}
 	u.state.Phase = "offer"
 	go u.notifyWhenIdle("offer")
 	take()()
-	var reply settings.Reply
-	if err := json.NewDecoder(&out).Decode(&reply); err != nil || !reply.Show {
-		t.Fatalf("expected requested offer: %v", err)
+	if shown != 1 {
+		t.Fatalf("requested offer shown %d times", shown)
 	}
 }
 
@@ -966,19 +949,13 @@ func TestDraftSurvivesRepairWithoutChangingSettings(t *testing.T) {
 	if ok, err := resumeSetup(setup.PendingPath(), true); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	var out bytes.Buffer
-	done, err := serveSetup(strings.NewReader(`{"id":2,"setup":{"Op":"load"}}`+"\n"), &out, config.Get(), &setup.Window{Existing: true})
-	if done || err != nil {
-		t.Fatal(done, err)
+	r, err := handleSetup(&setup.Window{Existing: true})(setup.Action{Op: "load"})
+	if err != nil || r.Draft == nil {
+		t.Fatal("missing setup draft", err)
 	}
-	var r settings.Reply
-	dec := json.NewDecoder(&out)
-	if dec.Decode(&r) != nil || dec.Decode(&r) != nil || r.Setup == nil {
-		t.Fatal("missing setup draft")
-	}
-	d := r.Setup.Draft
-	if d == nil || d.Device != a.Device || !d.Hotkey.Equal(a.Hotkey) || d.AutoPaste || r.Setup.Verified || r.Setup.Text != "" {
-		t.Fatalf("unexpected draft %+v", r.Setup)
+	d := r.Draft
+	if d == nil || d.Device != a.Device || !d.Hotkey.Equal(a.Hotkey) || d.AutoPaste || r.Verified || r.Text != "" {
+		t.Fatalf("unexpected draft %+v", r)
 	}
 	if err := config.Load(); err != nil || config.Get().Device != "Original" || config.Get().Language != "tr" {
 		t.Fatal("draft changed real settings")
@@ -986,16 +963,16 @@ func TestDraftSurvivesRepairWithoutChangingSettings(t *testing.T) {
 }
 
 func TestCancelUpdateKeepsWindowHidden(t *testing.T) {
-	var out bytes.Buffer
+	shown := 0
 	ctx, cancel := context.WithCancel(t.Context())
-	u := updater{window: json.NewEncoder(&out), cancel: cancel, state: settings.UpdateState{Phase: "downloading", Preview: true}}
+	u := updater{window: func(func(string) settings.UpdateState) { shown++ }, cancel: cancel, state: settings.UpdateState{Phase: "downloading", Preview: true}}
 	u.action("cancel")
 	if ctx.Err() == nil {
 		t.Fatal("cancel did not reach the download")
 	}
 	u.download(ctx, cancel, "v1.0.0", true, false, false)
-	if u.state.Phase != "paused" || out.Len() != 0 {
-		t.Fatalf("phase=%s window=%q", u.state.Phase, out.String())
+	if u.state.Phase != "paused" || shown != 0 {
+		t.Fatalf("phase=%s shown=%d", u.state.Phase, shown)
 	}
 }
 
@@ -1008,31 +985,6 @@ func TestResumeChecksReleaseBeforeDownloading(t *testing.T) {
 	u.checked(&update.Release{Version: "v0.6.2"}, nil, true)
 	if u.state.Phase != "offer" || u.state.Version != "v0.6.2" || u.cancel != nil {
 		t.Fatal("must ask before downloading a different version")
-	}
-}
-
-type setupReplyWriter struct {
-	accept int
-	err    error
-}
-
-func (w *setupReplyWriter) Write(p []byte) (int, error) {
-	if w.accept == 0 {
-		return 0, w.err
-	}
-	w.accept--
-	return len(p), nil
-}
-
-func TestSetupHelperClosesDuringReply(t *testing.T) {
-	for _, err := range []error{fmt.Errorf("write: %w", syscall.EPIPE), io.ErrClosedPipe, io.ErrShortWrite} {
-		for _, n := range []int{0, 1} {
-			w := &setupReplyWriter{n, err}
-			done, got := serveSetup(strings.NewReader(`{"id":1,"setup":{"Op":"status"}}`), w, config.Settings{}, &setup.Window{})
-			if done || (err == io.ErrShortWrite && got != err) || (err != io.ErrShortWrite && got != nil) {
-				t.Fatalf("after %d replies, %v: done=%t err=%v", n, err, done, got)
-			}
-		}
 	}
 }
 
@@ -1103,12 +1055,12 @@ func TestCheckNewerKeepsReadyUpdateUntilConsent(t *testing.T) {
 
 func TestUpdateCheckResultSurvivesHide(t *testing.T) {
 	for _, rel := range []*update.Release{nil, {Version: "v0.6.2"}} {
-		var out bytes.Buffer
-		u := updater{state: settings.UpdateState{Phase: "checking", Version: "v0.6.1"}, window: json.NewEncoder(&out)}
+		shown := 0
+		u := updater{state: settings.UpdateState{Phase: "checking", Version: "v0.6.1"}, window: func(func(string) settings.UpdateState) { shown++ }}
 		u.checkedNewer(rel, nil)
 		before := u.state
 		u.open()
-		if u.state != before || out.Len() == 0 {
+		if u.state != before || shown == 0 {
 			t.Fatalf("reopening a hidden check lost %+v: %+v", before, u.state)
 		}
 	}
@@ -1233,12 +1185,12 @@ func TestTinyASRSettingsWithProviderOverride(t *testing.T) {
 	if err := config.Save(saved); err != nil {
 		t.Fatal(err)
 	}
-	view := windowSettings(config.Get())
+	view := settingsUI(nil, nil).Current()
 	if view.Provider != "tinyasr" || view.Model != "tinyasr" || view.LanguageFor(view.Provider) != "" {
 		t.Fatal("window must start on TinyASR Auto")
 	}
 	lang := "tr"
-	if _, err := applyEdit(settings.Change{Language: &lang}, func(saved *config.Settings) {
+	if err := applyEdit(settings.Change{Language: &lang}, func(saved *config.Settings) {
 		running := *saved
 		keepFlags(&running, flagPins)
 		if running.Model != "" || running.LanguageFor(running.Provider) != "tr" {

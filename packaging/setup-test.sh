@@ -23,8 +23,7 @@ cleanup() {
 trap cleanup EXIT
 bundle="$stage/Zee Setup Test.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-go build -ldflags="-X main.setupTest=yes" -o "$bundle/Contents/MacOS/zee-setup-test" .
-go build -tags production -o "$bundle/Contents/MacOS/zee-settings" ./cmd/zee-settings
+go build -tags production -ldflags="-X main.setupTest=yes" -o "$bundle/Contents/MacOS/zee-setup-test" .
 sed -e 's/__VERSION__/1.0/g' -e 's/com\.zee\.app/com.zee.setup-test/' \
     -e 's|<string>zee</string>|<string>zee-setup-test</string>|' \
     -e 's|<string>Zee</string>|<string>Zee Setup Test</string>|' \
@@ -32,7 +31,6 @@ sed -e 's/__VERSION__/1.0/g' -e 's/com\.zee\.app/com.zee.setup-test/' \
 cp packaging/Zee.icns "$bundle/Contents/Resources/Zee Setup Test.icns"
 cp LICENSE THIRD_PARTY_LICENSES "$bundle/Contents/Resources/"
 go run ./cmd/localmodels bundle "$bundle"
-codesign --force --sign - --identifier com.zee.setup-test.settings "$bundle/Contents/MacOS/zee-settings"
 codesign --force --sign - --identifier com.zee.setup-test "$bundle"
 codesign --verify --deep --strict "$bundle"
 

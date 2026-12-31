@@ -4,7 +4,6 @@ go 1.26.0
 
 require (
 	github.com/atotto/clipboard v0.1.4
-	github.com/energye/systray v1.0.3
 	github.com/gen2brain/malgo v0.11.25-0.20251120102819-856f60956a65
 	github.com/jfreymuth/pulse v0.1.1
 	github.com/maxhawkins/go-webrtcvad v0.0.0-20210121163624-be60036f3083
@@ -14,6 +13,7 @@ require (
 	github.com/wailsapp/wails/v3 v3.1.0
 	golang.design/x/hotkey v0.4.1
 	golang.org/x/sys v0.48.0
+	golang.org/x/term v0.46.0
 	golang.org/x/text v0.42.0
 	nhooyr.io/websocket v1.8.17
 )
@@ -34,5 +34,4 @@ require (
 	github.com/tklauser/numcpus v0.11.0 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	golang.design/x/mainthread v0.3.0 // indirect
-	golang.org/x/term v0.46.0 // indirect
 )

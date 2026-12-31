@@ -1,4 +1,5 @@
 #import <Cocoa/Cocoa.h>
+#import <notify.h>
 
 // A webview drag supplies text or a web URL. System Settings needs the actual
 // bundle as a file URL. Keep the source available above the Accessibility pane.
@@ -67,5 +68,33 @@ void zeeDragPanel(int show) {
         [panel setFrameTopLeftPoint:NSMakePoint(MAX(NSMinX(screen)+16, NSMidX(screen)-420),
                                                 NSMidY(screen)+NSHeight(panel.frame)/2)];
         [panel orderFrontRegardless];
+    });
+}
+
+int zeeWindowNumber(void *window) { return (int)[(NSWindow *)window windowNumber]; }
+
+// Setup needs a Dock entry even before the status item exists.
+void zeeSetupPolicy(int regular) {
+    [NSApp setActivationPolicy:regular ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory];
+}
+
+// The login preference is the sole owner of automatic startup.
+void zeeDisableRelaunch(void) {
+    [NSApp disableRelaunchOnLogin];
+}
+
+char *zeeTemporaryDirectory(void) {
+    @autoreleasepool {
+        const char *path = NSTemporaryDirectory().fileSystemRepresentation;
+        return path ? strdup(path) : NULL;
+    }
+}
+
+// Wails' single-instance transport sends argv and the working directory.
+// Only a reopen event is needed. Darwin coalesces bursts on the main queue.
+int zeeWatchReopen(const char *name) {
+    int token;
+    return notify_register_dispatch(name, &token, dispatch_get_main_queue(), ^(int _) {
+        [NSApp.delegate applicationShouldHandleReopen:NSApp hasVisibleWindows:NO];
     });
 }

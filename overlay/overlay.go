@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // State is what the overlay tells the user right now.
@@ -60,12 +62,62 @@ const Levels = 30
 // every other call in this package. The panel is fixed top-centre on the main
 // display and ignores the mouse.
 func Show() {
+	notice.Lock()
+	defer notice.Unlock()
+	notice.active = true
+	notice.timer = nil
 	SetState(Recording)
 	show()
 }
 
 // Hide collapses and removes the overlay.
-func Hide() { hide() }
+func Hide() {
+	notice.Lock()
+	defer notice.Unlock()
+	notice.active = false
+	if notice.pending != "" {
+		displayError(notice.pending)
+		notice.pending = ""
+	} else {
+		hide()
+	}
+}
+
+// A recording takes priority. Keep errors raised during transcription
+// visible after the cycle ends, and never hide a new recording on timeout.
+var notice struct {
+	sync.Mutex
+	active  bool
+	pending string
+	timer   *time.Timer
+}
+
+func Error(message string) {
+	notice.Lock()
+	defer notice.Unlock()
+	if notice.active {
+		notice.pending = message
+		return
+	}
+	displayError(message)
+}
+
+func displayError(message string) {
+	SetTag("", "")
+	SetMode("")
+	setState(message, 1, 0.35, 0.27, false)
+	show()
+	var timer *time.Timer
+	timer = time.AfterFunc(5*time.Second, func() {
+		notice.Lock()
+		defer notice.Unlock()
+		if notice.timer == timer {
+			hide()
+			notice.timer = nil
+		}
+	})
+	notice.timer = timer
+}
 
 // showsMeter reports whether the level meter means anything in this state. It
 // does not once the mic is closed: there is no more audio to draw, and a row

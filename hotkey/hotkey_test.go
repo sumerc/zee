@@ -1,6 +1,7 @@
 package hotkey
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -135,5 +136,15 @@ func TestSetupCanCancelWithKeyHeld(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("setup is still waiting for a release after cancellation")
+	}
+}
+
+func TestCaptureLocalRejectsMissingWindow(t *testing.T) {
+	// Reject missing window IDs before installing a native event monitor.
+	for _, number := range []int{0, -1} {
+		start := time.Now()
+		if _, err := CaptureLocal(nil, number); !errors.Is(err, ErrCaptureCanceled) || time.Since(start) >= time.Second {
+			t.Fatalf("window %d: %v", number, err)
+		}
 	}
 }

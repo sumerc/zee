@@ -4,6 +4,6 @@ package hotkey
 
 import "errors"
 
-func CaptureLocal(cancel <-chan struct{}) (Combo, error) {
+func capture(cancel <-chan struct{}, window int) (Combo, error) {
 	return Combo{}, errors.New("window shortcut capture requires macOS")
 }

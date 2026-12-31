@@ -152,8 +152,10 @@ Prompt variables, in Go template syntax — `{{.Name}}`, and
 | `{{.Language}}` | The transcript's language in English, e.g. `Turkish`: the one you set, or with Auto-detect the one the transcription detected (local Whisper and TinyASR, Groq, Deepgram and ElevenLabs report it; Mistral and OpenAI do not). Empty when unknown, and always empty for `groq`, `openai` and `command`, whose models run without it. The local model needs it to not translate. |
 | `{{.Hints}}` | Your vocabulary from `hints.txt`, comma-separated; empty when there is none. |
 
-A prompt that uses another name, or does not parse, fails that rewrite: the
-raw transcript is pasted and the tray error names the variables there are.
+If a prompt uses an unknown variable or has a syntax error, Zee pastes
+the raw transcript. To test that prompt, open **Settings → Post-processing**.
+Set **Mode** to **Profile**, select the affected profile and click **Test**.
+Restore your previous mode after the test.
 The default prompts keep each word in the language you spoke it in (English
 words inside a Turkish sentence stay English) and never answer the dictated
 text.
@@ -164,8 +166,10 @@ converted once: each instruction becomes a profile with the default rules.
 While a profile is active, the recording overlay shows its name in the
 top-right corner, in its colour.
 
-If the call fails or times out, the raw transcript is pasted and the tray shows
-the error. In streaming mode the text is pasted once at the end instead of
+If the rewrite fails or times out, Zee pastes the raw transcript. The overlay
+briefly shows “Cleanup failed · used original”. For the cause, look for
+`post_transcribe` in `diagnostics_log.txt`.
+In streaming mode the text is pasted once at the end instead of
 while you speak. With `-debug-transcribe`, each recording folder keeps the raw
 `transcript.txt` beside the rewritten `post_transcript.txt`, and `info.json`
 records the profile, the provider, the model and any error. The rewrite's time is
@@ -205,9 +209,16 @@ If you see **Welcome back to Zee** after replacing the app, Zee found your
 saved settings. Restore the missing permissions and repeat the dictation
 test. Click **Done** to save your choices.
 
-- **Microphone** — If you denied access, click **Open Settings…** in Setup
+While Zee is running, open **Settings → Permissions** from the menu bar.
+A warning on the tab means Zee needs access. The tab updates when you
+change access in macOS. It checks Auto-paste only when you enable it in
+**Settings → General**.
+
+In Setup or Settings, use the same controls.
+
+- **Microphone** — Click **Allow**. If you denied access, click **Open Settings…**
   and enable Zee under **Privacy & Security → Microphone**.
-- **Auto-paste** — Click **Allow** in Setup. Enable Zee in the pane that
+- **Auto-paste** — Click **Allow**. Enable Zee in the pane that
   opens. If Zee is missing, drag the floating Zee icon into the list or
   click **+** and select **Zee** in **Applications**.
 - **Zee is already enabled but access still fails** — Select Zee in the

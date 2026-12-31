@@ -1,10 +1,4 @@
-// Package settings is how the settings window changes zee's settings. zee
-// alone owns config.json and credentials.json: the window (cmd/zee-settings)
-// sends each Change to zee as a Request line on its stdout, zee applies it
-// (Apply, then to the running engine), saves once, and answers with a Reply
-// line on the window's stdin that holds the settings the window shows. The
-// window's Test button also runs in zee (RunTest), on the post-processing
-// state zee already holds.
+// Package settings validates settings changes and tests the configured post-processor.
 package settings
 
 import (
@@ -20,36 +14,8 @@ import (
 	"zee/hotkey"
 	"zee/overlay"
 	"zee/posttranscribe"
-	"zee/setup"
 	"zee/transcriber"
 )
-
-// Request is one line the window writes to zee. ID is not 0, and comes back
-// in its Reply. It holds a Change, or with Test set, a test to run instead.
-type Request struct {
-	ShortcutCapture *bool         `json:"shortcut_capture,omitempty"`
-	Update          string        `json:"update,omitempty"`
-	Setup           *setup.Action `json:"setup,omitempty"`
-	ID              int           `json:"id"`
-	Change          Change        `json:"change"`
-	Test            *Test         `json:"test,omitempty"`
-}
-
-// Reply is one line zee writes to the window: the settings as they are
-// now. With ID 0 it is the first one, sent when the window opens (or a Show
-// request to bring a hidden window to the front); else it answers that
-// Request, and Err says why the change was not saved. The answer to a Test
-// holds only Test: it can come after later changes' replies, so its Settings
-// would be old.
-type Reply struct {
-	Update   *UpdateState    `json:"update,omitempty"`
-	Setup    *setup.Progress `json:"setup,omitempty"`
-	ID       int             `json:"id"`
-	Settings config.Settings `json:"settings"`
-	Err      string          `json:"err,omitempty"`
-	Test     *TestResult     `json:"test,omitempty"`
-	Show     bool            `json:"show,omitempty"`
-}
 
 // Test is the window's Test button: testSample through the profile and model
 // the window shows (Active, Provider, Model), or with Line through that
@@ -76,9 +42,7 @@ type TestResult struct {
 // model or command visibly changes it.
 const testSample = "um so this is uh a quick test of the the post processing command"
 
-// maxTestText bounds a Test's output and error in its Reply. The window reads
-// a reply line of at most 4 MiB (cmd/zee-settings) and takes a longer one for
-// zee having quit; a command such as `seq 1000000` writes more than that.
+// Bound command output before displaying it in a webview.
 const maxTestText = 64 << 10
 
 // clipTest cuts s to maxTestText bytes, at a character boundary, and marks

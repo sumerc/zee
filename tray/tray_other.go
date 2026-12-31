@@ -2,12 +2,11 @@
 
 package tray
 
-func Init() <-chan struct{}      { return make(chan struct{}) }
+func initTray()                  {}
 func updateRecordItem(bool)      {}
-func updateTooltip(string)       {}
 func updateCopyLastTitle(string) {}
 func updateStatusItem(string)    {}
 
-func SetUpdateTitle(string) {}
+func setUpdateTitle(string) {}
 
-func WaitForSetup() bool { return false }
+func waitForSetup() bool { return false }

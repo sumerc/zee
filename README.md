@@ -97,6 +97,7 @@ xattr -dr com.apple.quarantine "/Applications/Zee.app"
 </p>
 
 Closed Setup early? Choose **Resume Setup…** from the menu bar.
+To check microphone and Accessibility access later, open **Settings → Permissions**.
 [Troubleshoot permissions](docs/reference.md#troubleshoot-permissions).
 
 ### Local models

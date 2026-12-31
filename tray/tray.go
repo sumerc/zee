@@ -18,16 +18,16 @@ type Model struct {
 }
 
 var (
-	terminateFn func()
-	quitCh      = make(chan struct{})
-	closeOnce   sync.Once
+	resume    = make(chan struct{})
+	quitCh    = make(chan struct{})
+	closeOnce sync.Once
 
 	copyLastFn func()
 	recordFn   func()
 	stopFn     func()
 
 	// trayMu guards all mutable tray state below. It is held only around
-	// field reads/writes — never across a systray update or a callback, both
+	// field reads/writes — never across a menu update or a callback, both
 	// of which re-enter these accessors and would deadlock.
 	trayMu sync.Mutex
 
@@ -48,9 +48,18 @@ var (
 
 var languages []transcriber.Language // set via SetLanguages
 
-// OnTerminate registers synchronous cleanup before the native app exits.
-// Set it before starting the tray, including the temporary Setup menu.
-func OnTerminate(fn func()) { terminateFn = fn }
+// ResumeSetup only wakes a paused setup. Ignore reopen events during
+// dictation and while a setup window is already open.
+func ResumeSetup() {
+	select {
+	case resume <- struct{}{}:
+	default:
+	}
+}
+
+func Init()                       { initTray() }
+func WaitForSetup() bool          { return waitForSetup() }
+func SetUpdateTitle(title string) { setUpdateTitle(title) }
 
 func OnCopyLast(fn func())        { copyLastFn = fn }
 func OnRecord(start, stop func()) { recordFn = start; stopFn = stop }
@@ -66,14 +75,6 @@ func SetRecording(rec bool) {
 	recording = rec
 	trayMu.Unlock()
 	updateRecordItem(rec)
-}
-
-func SetError(msg string) {
-	updateTooltip("zee – " + msg)
-	go func() {
-		time.Sleep(10 * time.Second)
-		updateTooltip("zee – push to talk")
-	}()
 }
 
 // Done also signals Quit from the temporary menu during Setup.
