@@ -70,7 +70,8 @@ func Show() {
 	show()
 }
 
-// Hide collapses and removes the overlay.
+// Hide ends the recording display. If an error is pending, the overlay
+// shows it for up to five seconds before closing.
 func Hide() {
 	notice.Lock()
 	defer notice.Unlock()
