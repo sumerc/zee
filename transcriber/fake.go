@@ -46,6 +46,11 @@ func (f *FakeTranscriber) GetModel() string {
 }
 
 func (f *FakeTranscriber) NewSession(_ context.Context, cfg SessionConfig) (Session, error) {
+	// Inject failures at the provider boundary so recovery tests exercise the
+	// real batch encoder and stream PCM retention without a network request.
+	if os.Getenv("ZEE_FAKE_ERROR") == "provider" {
+		return failedProviderSession(cfg, fmt.Errorf("fake provider failure"))
+	}
 	updates := make(chan string, 1)
 	if cfg.Stream && f.text != "" {
 		go func() {

@@ -641,7 +641,8 @@ func TestRemovedKeyRefreshesLiveProviderEvenWhenSettingsSaveFails(t *testing.T) 
 	defer transcriber.SetKeySource(func(string) string { return "" })
 	previous := activeTranscriber
 	defer func() { activeTranscriber = previous }()
-	old := transcriber.NewGroq("dummy")
+	// Only the provider, model and language matter. Avoid a connection warm-up.
+	old := &transcriber.Groq{}
 	old.SetLanguage("tr")
 	old.SetModel(transcriber.ModelWhisperV3)
 	activeTranscriber = old

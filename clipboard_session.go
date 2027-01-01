@@ -9,6 +9,7 @@ import (
 )
 
 type clipboardSession struct {
+	copyOnly      bool // headless clipboard tests never send keystrokes
 	mu            sync.Mutex
 	restoreMu     sync.Mutex
 	restoreCancel func()
@@ -30,6 +31,9 @@ func (c *clipboardSession) PasteText(text string) (copyMs, keyMs float64) {
 		return
 	}
 	copyMs = float64(time.Since(t).Microseconds()) / 1000
+	if c.copyOnly {
+		return copyMs, 0
+	}
 	t = time.Now()
 	if err := clipboard.Paste(); err != nil {
 		log.Warnf("paste: keystroke failed (Accessibility?): %v", err)

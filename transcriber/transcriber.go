@@ -237,6 +237,33 @@ var keySource = func(string) string { return "" }
 // once, before any provider is used.
 func SetKeySource(fn func(provider string) string) { keySource = fn }
 
+// Removing the active key keeps the user's model and language selection.
+// Don't construct a client (which warms its connection) or upload dictation.
+// Finish through the normal failure path so the user can recover the audio.
+type missingKeyProvider struct {
+	baseTranscriber
+	name   string
+	models []ModelInfo
+}
+
+func (p *missingKeyProvider) Name() string        { return p.name }
+func (p *missingKeyProvider) Models() []ModelInfo { return p.models }
+func (p *missingKeyProvider) SupportedLanguages() []Language {
+	return modelLanguages(p.models, p.GetModel())
+}
+func (p *missingKeyProvider) NewSession(_ context.Context, cfg SessionConfig) (Session, error) {
+	return failedProviderSession(cfg, fmt.Errorf("no API key for %s. Add one in Settings", p.name))
+}
+
+func failedProviderSession(cfg SessionConfig, err error) (Session, error) {
+	if cfg.Stream {
+		return newStreamSession(func() (rawStreamSession, error) { return nil, err }), nil
+	}
+	return newBatchSession(cfg, func([]byte, string, string, string) (*Result, error) {
+		return nil, err
+	})
+}
+
 // cloudProvider builds a key-gated ProviderInfo. Availability is "key present";
 // every model shares that status and nothing is downloadable. The key is
 // resolved by provider name through the injected keySource.
@@ -248,8 +275,17 @@ func cloudProvider(name, label string, models []ModelInfo, hints bool, mk func(s
 		Models:    models,
 		Hints:     hints,
 		Available: hasKey,
-		New:       func() Transcriber { return mk(keySource(name)) },
-		Status:    func(string) ModelStatus { return ModelStatus{Ready: hasKey()} },
+		New: func() Transcriber {
+			if key := keySource(name); key != "" {
+				return mk(key)
+			}
+			p := &missingKeyProvider{name: name, models: models}
+			if len(models) > 0 {
+				p.SetModel(models[0].ID)
+			}
+			return p
+		},
+		Status: func(string) ModelStatus { return ModelStatus{Ready: hasKey()} },
 	}
 }
 

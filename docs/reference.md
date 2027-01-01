@@ -363,11 +363,14 @@ from the last saved byte when the server supports it.
 
 ```bash
 make test                             # unit tests
-make test-integration                 # end-to-end (requires GROQ_API_KEY)
+make test-integration                 # end-to-end tests (no keys required)
 make benchmark WAV=file.wav RUNS=5    # whole pipeline: encode + provider + network
 make bench-local                      # local inference only, no network
 make bench-save                       # append a labelled baseline to benchmark.txt
 ```
+
+`make test-integration` runs live provider tests only when you set
+`GROQ_API_KEY` or `DEEPGRAM_API_KEY` for that provider. CI supplies neither key.
 
 `make bench-local` isolates on-device inference (model load + `Transcribe`) so
 engine bumps and quantization changes are A/B-comparable. It reports `ns/op` and

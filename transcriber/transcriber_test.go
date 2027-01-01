@@ -77,6 +77,46 @@ func TestKeySourceGatesCloudProvider(t *testing.T) {
 	}
 }
 
+func TestRemovedKeyKeepsAudioWithoutCreatingCloudClient(t *testing.T) {
+	previous := keySource
+	SetKeySource(func(string) string { return "" })
+	t.Cleanup(func() { SetKeySource(previous) })
+	for _, tc := range []struct {
+		name   string
+		models []ModelInfo
+		format string
+	}{
+		{"groq", GroqModels, "mp3"},
+		{"deepgram", DeepgramModels, "wav"},
+		{"openai", OpenAIModels, "mp3"},
+		{"mistral", MistralModels, "mp3"},
+		{"elevenlabs", ElevenLabsModels, "mp3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := cloudProvider(tc.name, tc.name, tc.models, false, func(string) Transcriber {
+				t.Fatal("constructed a network client without a key")
+				return nil
+			})
+			tr := p.New()
+			if tr.Name() != tc.name || tr.GetModel() != tc.models[0].ID || len(tr.SupportedLanguages()) == 0 {
+				t.Fatal("missing provider metadata after key removal")
+			}
+			sess, err := tr.NewSession(t.Context(), SessionConfig{Format: "mp3@16", Stream: tc.models[0].Stream})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess.Feed(make([]byte, 32000))
+			result, err := sess.Close()
+			if err == nil || !strings.Contains(err.Error(), "API key") {
+				t.Fatalf("want missing key error, got %v", err)
+			}
+			if result.AudioFormat != tc.format || len(result.AudioData) <= 44 {
+				t.Fatalf("missing recovery audio: %s, %d bytes", result.AudioFormat, len(result.AudioData))
+			}
+		})
+	}
+}
+
 func providerNamed(t *testing.T, name string) ProviderInfo {
 	t.Helper()
 	for _, p := range Providers() {

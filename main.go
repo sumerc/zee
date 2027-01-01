@@ -1228,7 +1228,7 @@ func handleRecording(capture audio.CaptureDevice, sess recSession) (<-chan struc
 	if cfg.post.Active != "" {
 		go posttranscribe.Warm(cfg.post)
 	}
-	if cfg.autoPaste && !permissions.HasAccessibility() {
+	if cfg.autoPaste && !clip.copyOnly && !permissions.HasAccessibility() {
 		cfg.autoPaste = false
 		overlay.Error("Paste · Settings → Permissions")
 	}

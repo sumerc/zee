@@ -23,7 +23,8 @@ func runTestMode(wavPath string) {
 	// it dispatches here; only the shutdown flush is ours.
 	defer log.Close()
 
-	if autoPaste {
+	clip.copyOnly = os.Getenv("ZEE_TEST_COPY_ONLY") == "1"
+	if autoPaste && !clip.copyOnly {
 		if err := clipboard.Init(); err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: paste init failed: %v\n", err)
 		}
