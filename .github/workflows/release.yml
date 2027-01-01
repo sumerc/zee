@@ -18,7 +18,7 @@ jobs:
       - name: Verify tag is on main
         run: git merge-base --is-ancestor ${{ github.sha }} origin/main
 
-  unit-test:
+  test:
     needs: guard
     runs-on: macos-15
     steps:
@@ -46,18 +46,6 @@ jobs:
       - name: Unit tests
         run: make test
 
-  integration-test:
-    needs: guard
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          submodules: recursive
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.26'
-
       # Cache the prefetch models so the local-model tests run without
       # downloading them every time. make download-models writes them to
       # models/local/<localmodel.Version>; the key follows the registry, so a
@@ -81,28 +69,13 @@ jobs:
             test -s "models/local/$v/$f" || { echo "missing model: $f"; exit 1; }
           done
 
-      # The C++ engine archives (parakeet, ggml, whisper, llama). The Makefile
-      # keys each entry by content and uses one only on an exact match, so the
-      # restore-keys fallback is safe: it only saves a rebuild of what did not
-      # change. The runner image is in the key so a toolchain update saves anew
-      # (ImageVersion is a runner variable, not in the env context).
-      - run: echo "IMAGE_VERSION=$ImageVersion" >> "$GITHUB_ENV"
-      - name: Cache engine archives
-        uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/zee-libs
-          key: zee-libs-${{ runner.os }}-${{ runner.arch }}-${{ env.IMAGE_VERSION }}-${{ hashFiles('Makefile', 'patches/**') }}
-          restore-keys: zee-libs-${{ runner.os }}-${{ runner.arch }}-
-
       - name: Integration tests
         env:
           ZEE_REQUIRE_WHISPER_MODEL: '1'
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
         run: make test-integration
 
   release:
-    needs: [unit-test, integration-test]
+    needs: test
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5

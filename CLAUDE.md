@@ -41,10 +41,13 @@ Local dev DMG: `make app` produces `Zee-<version>.dmg`; drag to `/Applications`.
 
 ```bash
 make test                             # unit tests
-make test-integration                 # end-to-end tests (requires GROQ_API_KEY)
+make test-integration                 # end-to-end tests (no keys required)
 make benchmark WAV=file.wav RUNS=5    # end-to-end (encode + provider + network)
 make bench-local                      # local inference only, no network
 ```
+
+`make test-integration` runs live provider tests only when you set
+`GROQ_API_KEY` or `DEEPGRAM_API_KEY` for that provider. CI supplies neither key.
 
 `make benchmark` measures the whole pipeline through a provider; `make bench-local`
 (`internal/parakeet/bench_test.go`) isolates local Parakeet inference — model load

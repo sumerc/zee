@@ -3,8 +3,19 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
   push:
     branches: [main]
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+
+# Only newer commits on the same PR supersede a run. Each main push is independent.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # macOS only: zee is released for macOS alone, and its darwin code (overlay,
@@ -35,11 +46,30 @@ jobs:
 
       # go test compiles every package, including the Wails app, so
       # no separate build step (make build would also fetch the models).
-      - name: Run tests
+      - name: Unit tests
         run: make test
       - name: Test setup and update pages
         run: node --test desktop/*.test.cjs
 
+      # Keep the Rust build separate from the weights. Only cache the build
+      # outputs, never the upstream checkout. make still checks the revision.
+      - name: Cache TinyASR library
+        uses: actions/cache@v4
+        with:
+          path: |
+            models/tinyasr/libtinyasr.a
+            models/tinyasr/*.h
+            models/tinyasr/*-LICENSE
+            models/tinyasr/revision.built
+          key: tinyasr-lib-${{ runner.os }}-${{ runner.arch }}-${{ env.IMAGE_VERSION }}-${{ hashFiles('Makefile', 'packaging/tinyasr.sh') }}
+
+      - name: Cache TinyASR models
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tinyasr
+          key: tinyasr-models-${{ hashFiles('localmodel/tinyasr_darwin_arm64.go', 'localmodel/localmodel.go') }}
+
+      # The download endpoint reuses complete files and fetches missing ones.
       - name: Test the optional TinyASR provider
         run: |
           make tinyasr-lib
@@ -48,31 +78,6 @@ jobs:
           go test -tags tinyasr ./localmodel ./transcriber ./settings ./desktop .
           go build -tags tinyasr -o "$RUNNER_TEMP/zee" .
           ZEE_TEST_BIN="$RUNNER_TEMP/zee" go test -tags integration,tinyasr -run '^TestMissingTinyASRStopsBeforeAutoSelection$' ./test
-
-  integration:
-    runs-on: macos-latest
-    needs: test
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          submodules: recursive
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.26'
-
-      # The C++ engine archives (parakeet, ggml, whisper, llama). The Makefile
-      # keys each entry by content and uses one only on an exact match, so the
-      # restore-keys fallback is safe: it only saves a rebuild of what did not
-      # change. The runner image is in the key so a toolchain update saves anew
-      # (ImageVersion is a runner variable, not in the env context).
-      - run: echo "IMAGE_VERSION=$ImageVersion" >> "$GITHUB_ENV"
-      - name: Cache engine archives
-        uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/zee-libs
-          key: zee-libs-${{ runner.os }}-${{ runner.arch }}-${{ env.IMAGE_VERSION }}-${{ hashFiles('Makefile', 'patches/**') }}
-          restore-keys: zee-libs-${{ runner.os }}-${{ runner.arch }}-
 
       # Cache the prefetch models so the local-model tests run without
       # downloading them every time. make download-models writes them to
@@ -100,6 +105,4 @@ jobs:
       - name: Integration tests
         env:
           ZEE_REQUIRE_WHISPER_MODEL: '1'
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
         run: make test-integration

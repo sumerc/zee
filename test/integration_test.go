@@ -70,7 +70,7 @@ func cmds(parts ...string) string {
 // seedCredentials writes a per-run credentials.json into a fresh config dir for
 // any *_API_KEY present in env (later entries win, matching how opts.env is
 // appended after os.Environ), and returns that dir for ZEE_CONFIG_DIR. The app
-// no longer reads keys from the environment, so this bridges CI key secrets to
+// no longer reads keys from the environment, so this bridges optional local keys to
 // the subprocess while isolating each run's config.
 func seedCredentials(t *testing.T, env []string) string {
 	t.Helper()
@@ -136,7 +136,7 @@ func runZeeDirs(t *testing.T, stdin string, opts runOpts, args ...string) (logDi
 	cmd.Env = append(os.Environ(), opts.env...)
 	// Keys come from credentials.json now, not the environment. Bridge any
 	// *_API_KEY in the effective env into a fresh per-run credentials.json (also
-	// isolating config), so CI key secrets and the "empty key" overrides still
+	// isolating config), so local keys and the "empty key" overrides still
 	// reach the subprocess with identical provider-resolution behavior.
 	cfgDir = seedCredentials(t, cmd.Env)
 	cmd.Env = append(cmd.Env, "ZEE_CONFIG_DIR="+cfgDir)
@@ -275,9 +275,8 @@ func TestStreamKeyupAtBoundary(t *testing.T) {
 // --- Failure recovery: a failed transcription must auto-save the recording ---
 
 // requireSavedSample returns the single auto-saved sample under <cfg>/samples
-// and its parsed info.json. These tests pin a provider and give it a
-// deliberately invalid key, so the call reaches the provider, fails auth, and
-// triggers the auto-save path — no valid secret needed.
+// and its parsed info.json. Fail the batch request or stream connection
+// locally while keeping the real recording and session code in the test.
 func requireSavedSample(t *testing.T, cfgDir string) (dir string, info map[string]string) {
 	t.Helper()
 	matches, _ := filepath.Glob(filepath.Join(cfgDir, "samples", "*", "info.json"))
@@ -296,27 +295,29 @@ func requireSavedSample(t *testing.T, cfgDir string) (dir string, info map[strin
 
 func TestBatchFailureAutoSavesSample(t *testing.T) {
 	_, cfgDir := runZeeDirs(t, cmds("KEYDOWN", "KEYUP", "WAIT", "QUIT"),
-		runOpts{env: []string{"GROQ_API_KEY=zee-invalid-key"}},
-		"-provider", "groq", "-test", "data/short.wav")
+		runOpts{env: []string{"ZEE_FAKE_TEXT=", "ZEE_FAKE_ERROR=provider", "ZEE_FAKE_STREAM=0"}},
+		"-format", "mp3@16", "-test", "data/short.wav")
 	dir, info := requireSavedSample(t, cfgDir)
-	if info["error"] == "" {
-		t.Error("info.json error field is empty, expected the provider failure")
+	if !strings.Contains(info["error"], "fake provider failure") {
+		t.Fatalf("expected simulated batch failure, got %q", info["error"])
 	}
-	audio := filepath.Join(dir, "audio."+info["format"])
+	if info["format"] != "mp3" {
+		t.Fatalf("format = %q, want mp3 (encoded batch audio)", info["format"])
+	}
+	audio := filepath.Join(dir, "audio.mp3")
 	if st, err := os.Stat(audio); err != nil || st.Size() == 0 {
 		t.Errorf("saved audio missing or empty (%s): %v", audio, err)
 	}
 }
 
 func TestStreamFailureAutoSavesSample(t *testing.T) {
-	// The websocket handshake fails (bad key), yet the dictation audio must be
-	// retained and auto-saved as WAV — stream sessions used to lose it entirely.
+	// A failed dial must still retain the dictation audio as WAV.
 	_, cfgDir := runZeeDirs(t, cmds("KEYDOWN", "WAIT_AUDIO_DONE", "SLEEP 300", "KEYUP", "WAIT", "QUIT"),
-		runOpts{env: []string{"DEEPGRAM_API_KEY=zee-invalid-key"}},
-		"-provider", "deepgram", "-test", "data/short.wav")
+		runOpts{env: []string{"ZEE_FAKE_TEXT=", "ZEE_FAKE_ERROR=provider", "ZEE_FAKE_STREAM=1"}},
+		"-test", "data/short.wav")
 	dir, info := requireSavedSample(t, cfgDir)
-	if info["error"] == "" {
-		t.Error("info.json error field is empty, expected the connect failure")
+	if !strings.Contains(info["error"], "fake provider failure") {
+		t.Fatalf("expected simulated connection failure, got %q", info["error"])
 	}
 	if info["format"] != "wav" {
 		t.Errorf("format = %q, want wav (retained stream PCM)", info["format"])
@@ -329,35 +330,52 @@ func TestStreamFailureAutoSavesSample(t *testing.T) {
 // --- Clipboard tests ---
 
 func TestPaste(t *testing.T) {
-	requireGroqKey(t)
-	logDir := runZee(t, cmds("KEYDOWN", "KEYUP", "WAIT", "QUIT"), "-provider", "groq", "-test", "data/short.wav")
-	requireTranscription(t, logDir)
-	clip, err := clipboard.Read()
+	const text = "hello world"
+	t.Setenv("ZEE_FAKE_TEXT", text)
+	seedClipboard(t)
+	logDir := runZee(t, cmds("KEYDOWN", "KEYUP", "WAIT", "QUIT"), "-test", "data/short.wav")
+	if !strings.Contains(requireTranscription(t, logDir), text) {
+		t.Fatal("missing simulated transcript")
+	}
+	requireClipboard(t, text)
+}
+
+func seedClipboard(t *testing.T) string {
+	t.Helper()
+	// Exercise copy and restore even on runners without Accessibility.
+	// Never send Cmd+V to the developer's focused app.
+	t.Setenv("ZEE_TEST_COPY_ONLY", "1")
+	prev, err := clipboard.Read()
 	if err != nil {
 		t.Skip("clipboard not available")
 	}
-	if strings.TrimSpace(clip) == "" {
-		t.Log("Warning: clipboard is empty after paste test")
-	}
-}
-
-func TestClipboardRestore(t *testing.T) {
-	requireGroqKey(t)
-
 	sentinel := fmt.Sprintf("zee-test-sentinel-%d", time.Now().UnixNano())
 	if err := clipboard.Copy(sentinel); err != nil {
 		t.Skip("clipboard not available")
 	}
+	t.Cleanup(func() { clipboard.Copy(prev) })
+	return sentinel
+}
 
-	_ = runZee(t, cmds("KEYDOWN", "KEYUP", "WAIT", "SLEEP 1200", "QUIT"), "-provider", "groq", "-test", "data/short.wav")
-
-	clip, err := clipboard.Read()
+func requireClipboard(t *testing.T, want string) {
+	t.Helper()
+	got, err := clipboard.Read()
 	if err != nil {
-		t.Skip("clipboard not available")
+		t.Fatal(err)
 	}
-	if strings.TrimSpace(clip) != sentinel {
-		t.Errorf("clipboard not restored: got %q, want %q", strings.TrimSpace(clip), sentinel)
+	if got != want {
+		t.Error("unexpected clipboard contents")
 	}
+}
+
+func TestClipboardRestore(t *testing.T) {
+	t.Setenv("ZEE_FAKE_TEXT", "hello world")
+	sentinel := seedClipboard(t)
+	logDir := runZee(t, cmds("KEYDOWN", "KEYUP", "WAIT", "SLEEP 1200", "QUIT"), "-test", "data/short.wav")
+	if !strings.Contains(readLog(t, logDir, "diagnostics_log.txt"), "paste_copy_ms") {
+		t.Fatal("no clipboard copy before restore")
+	}
+	requireClipboard(t, sentinel)
 }
 
 // --- Silence detection tests (no API key needed) ---
@@ -408,22 +426,12 @@ func TestFakeTranscriberError(t *testing.T) {
 }
 
 func TestClipboardRestoreOnError(t *testing.T) {
-	sentinel := fmt.Sprintf("zee-test-sentinel-%d", time.Now().UnixNano())
-	if err := clipboard.Copy(sentinel); err != nil {
-		t.Skip("clipboard not available")
-	}
-
+	sentinel := seedClipboard(t)
 	_ = runZeeOpts(t, cmds("KEYDOWN", "KEYUP", "WAIT", "SLEEP 1200", "QUIT"),
 		runOpts{env: []string{"ZEE_FAKE_TEXT=test", "ZEE_FAKE_ERROR=1", "GROQ_API_KEY=", "DEEPGRAM_API_KEY="}},
 		"-test", "data/short.wav")
 
-	clip, err := clipboard.Read()
-	if err != nil {
-		t.Skip("clipboard not available")
-	}
-	if strings.TrimSpace(clip) != sentinel {
-		t.Errorf("clipboard not restored on error: got %q, want %q", strings.TrimSpace(clip), sentinel)
-	}
+	requireClipboard(t, sentinel)
 }
 
 // --- Local model (Parakeet) tests ---
