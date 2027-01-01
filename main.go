@@ -781,6 +781,7 @@ func settingsUI(hk hotkey.Hotkey, applyCfg func(*config.Settings)) desktop.Setti
 		Current:       func() config.Settings { return windowSettings(config.Get()) },
 		PauseShortcut: func(pause bool) error { return pauseShortcut(hk, pause) },
 		WhenIdle:      func(f func()) { settingsEdits <- f },
+		CheckUpdate:   openUpdate,
 	}
 }
 

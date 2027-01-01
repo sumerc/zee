@@ -29,7 +29,7 @@ import (
 	"zee/transcriber"
 )
 
-//go:embed index.html icon.png settings.css picker.js permissions.js setup.html setup.js update.html
+//go:embed index.html icon.png tile.svg nvidia.svg openai.svg settings.css picker.js permissions.js setup.html setup.js update.html
 var assets embed.FS
 
 // Settings connects the page to the live engine. Changes and shortcut
@@ -42,6 +42,7 @@ type Settings struct {
 	Test          func(settings.Test) settings.TestResult
 	PauseShortcut func(bool) error
 	WhenIdle      func(func())
+	CheckUpdate   func()
 }
 
 // Run owns the desktop event loop. The engine runs off the main thread
@@ -539,6 +540,12 @@ var (
 )
 
 func (p *page) settingsRoutes(mux *http.ServeMux) {
+	if p.CheckUpdate != nil {
+		mux.HandleFunc("POST /api/check-update", func(w http.ResponseWriter, r *http.Request) {
+			p.CheckUpdate()
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
 	// Read just the grants. Refreshing the full settings form would reset
 	// edits and enumerate audio devices on each permission check.
 	mux.HandleFunc("GET /api/permissions", func(w http.ResponseWriter, r *http.Request) {

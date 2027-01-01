@@ -660,6 +660,12 @@ func TestRemovedKeyRefreshesLiveProviderEvenWhenSettingsSaveFails(t *testing.T) 
 	}
 }
 
+func TestSettingsProvidesUpdateCheck(t *testing.T) {
+	if settingsUI(nil, nil).CheckUpdate == nil {
+		t.Fatal("Settings is missing the update action")
+	}
+}
+
 func TestSettingsReleasesShortcutOnlyDuringCapture(t *testing.T) {
 	spy := &shortcutSpy{FakeHotkey: hotkey.NewFake()}
 	isRecording.Store(true)

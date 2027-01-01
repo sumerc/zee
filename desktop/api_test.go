@@ -345,9 +345,42 @@ func TestCleanupPickerLabel(t *testing.T) {
 	t.Fatal("missing local model in Settings")
 }
 
+func TestSettingsAssets(t *testing.T) {
+	h := (&page{}).api()
+	for _, path := range []string{"/", "/nvidia.svg", "/openai.svg"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
+			t.Fatalf("missing %s", path)
+		}
+	}
+}
+
+func TestSettingsCheckUpdate(t *testing.T) {
+	calls := 0
+	for name, p := range map[string]*page{
+		"settings": {},
+		"setup":    {setup: setupStatus},
+		"update":   {update: func(string) settings.UpdateState { return settings.UpdateState{} }},
+	} {
+		p.CheckUpdate = func() { calls++ }
+		h := p.api()
+		before := calls
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/check-update", nil))
+		if name == "settings" {
+			if rec.Code != http.StatusNoContent || calls != before+1 {
+				t.Fatalf("Settings did not open the updater once: %d", rec.Code)
+			}
+		} else if rec.Code < 400 || calls != before {
+			t.Fatalf("%s exposed the Settings update action: %d", name, rec.Code)
+		}
+	}
+}
+
 func TestSetupWindow(t *testing.T) {
 	handler := (&page{setup: setupStatus}).api()
-	for _, path := range []string{"/setup.html?test", "/setup.js", "/permissions.js", "/picker.js", "/settings.css", "/icon.png"} {
+	for _, path := range []string{"/setup.html?test", "/setup.js", "/permissions.js", "/picker.js", "/settings.css", "/icon.png", "/tile.svg"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK || rec.Body.Len() == 0 {

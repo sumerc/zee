@@ -69,22 +69,40 @@ function picker(box, items, value, pick, opts = {}) {
   const shown = cur || (opts.placeholder ? null : items[0]);
   const note = t => t ? [el("span", {className: "note", textContent: t})] : [];
   const dot = c => { if (!c) return []; const d = el("span", {className: "dot"}); d.style.setProperty("--c", c); return [d]; };
-  // The chosen entry shows its group first, in grey ("Local · Whisper"), so
-  // a model name alone never leaves its provider unclear.
-  const btn = el("button", {}, ...(!shown ? [opts.placeholder] : [...dot(shown[5]), ...(shown[3] ? [el("span", {className: "grp", textContent: shown[3] + " · "}), shown[1]] : [shown[1]])]));
+  // Local speech models have distinct names. Keep cloud providers visible
+  // because more than one can offer the same model.
+  const label = (item, selected) => {
+    const [id, name, , group, , color] = item;
+    const local = box.id === "model" && group === "Local";
+    const prefix = dot(color);
+    if (local) {
+      const engine = id.split("\u0000")[0];
+      const mark = engine === "whisper" ? "openai" : engine === "parakeet" ? "nvidia" : "";
+      if (mark) prefix.push(el("img", {src: "/" + mark + ".svg", alt: ""}));
+    } else if (selected && group) {
+      prefix.push(el("span", {className: "grp", textContent: group + " · "}));
+    }
+    return [...prefix, name];
+  };
+  const btn = el("button", {}, ...(shown ? label(shown, true) : [opts.placeholder]));
   if (box.id) btn.id = box.id + "-button";
   const menu = el("div", {className: "menu"}), rows = [];
   let group, hi = -1;
   for (const it of items) {
     if (it[3] && it[3] !== group) menu.appendChild(el("div", {className: "group", textContent: group = it[3]}));
-    const o = el("div", {className: "opt" + (it === shown ? " on" : "")}, el("span", {className: "name"}, ...dot(it[5]), it[1]), ...(it[4] ? [] : note(it[2])));
+    const o = el("div", {className: "opt" + (it === shown ? " on" : "")}, el("span", {className: "name"}, ...label(it, false)), ...(it[4] ? [] : note(it[2])));
     o.onclick = () => { close(); if (it !== cur) pick(it[0]); };
     if (it[4] === true) { o.classList.add("off"); o.onclick = null; }
     else if (it[4]) { o.classList.add("dl"); o.append(...opts.dlParts(it[4], it[2])); o.onclick = null; }
     menu.appendChild(o); rows.push(o);
   }
   const outside = e => { if (!box.contains(e.target)) close(); };
-  const close = box._close = () => { box.classList.remove("open"); document.removeEventListener("mousedown", outside); };
+  const close = box._close = () => {
+    box.classList.remove("open");
+    btn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("mousedown", outside);
+    document.querySelector("main").removeEventListener("scroll", close);
+  };
   const mark = i => { rows[hi]?.classList.remove("hi"); hi = (i + rows.length) % rows.length; rows[hi].classList.add("hi"); rows[hi].scrollIntoView({block: "nearest"}); };
   // The menu is placed on the window, not in the page, so a scrolling or
   // clipped parent (the Auto table) never cuts it or grows a scroll bar.
@@ -92,6 +110,8 @@ function picker(box, items, value, pick, opts = {}) {
   // numbers) never makes it jump; minW keeps a reopened menu as wide.
   const open = (minW = 0) => {
     box.classList.add("open");
+    btn.setAttribute("aria-expanded", "true");
+    document.querySelector("main").addEventListener("scroll", close);
     const r = btn.getBoundingClientRect();
     menu.style.width = "";
     menu.style.minWidth = Math.max(r.width, minW) + "px";
@@ -105,6 +125,7 @@ function picker(box, items, value, pick, opts = {}) {
     document.addEventListener("mousedown", outside);
     rows[items.indexOf(shown)]?.scrollIntoView({block: "nearest"});
   };
+  btn.setAttribute("aria-expanded", "false");
   btn.onclick = () => box.classList.contains("open") ? close() : open();
   btn.onkeydown = e => {
     const isOpen = box.classList.contains("open");
@@ -114,7 +135,12 @@ function picker(box, items, value, pick, opts = {}) {
   };
   btn.onblur = () => setTimeout(() => { if (!box.contains(document.activeElement)) close(); }, 150);
   menu.onmousedown = e => e.preventDefault(); // keeps focus on the button, so blur does not close it first
+  const focused = box.contains(document.activeElement);
   box.replaceChildren(btn, menu);
+  if (focused) btn.focus({preventScroll: true});
+  // An associated label alone would hide the current value from VoiceOver.
+  const field = btn.labels[0];
+  if (field) btn.setAttribute("aria-label", field.textContent + ": " + btn.textContent);
   if (wasOpen) { open(width); menu.scrollTop = scroll; }
   return box;
 }
