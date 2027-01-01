@@ -160,9 +160,10 @@ func newWindow(name, title, url string, width, height int, p *page) *application
 	})
 }
 
+// Settings and Setup use the same sidebar layout and window size.
 const (
-	settingsWidth  = 900
-	settingsHeight = 560
+	sidebarWindowWidth  = 900
+	sidebarWindowHeight = 560
 )
 
 var setupID uint64 // Setup runs serially on the engine goroutine
@@ -206,7 +207,7 @@ func showSetup(repair, test bool, quit <-chan struct{}, handle func(setup.Action
 	}}
 	application.InvokeSync(func() {
 		C.zeeSetupPolicy(1)
-		activeSetup = newWindow(name, title, url, settingsWidth, settingsHeight, p)
+		activeSetup = newWindow(name, title, url, sidebarWindowWidth, sidebarWindowHeight, p)
 		activeSetup.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) { end() })
 		activeSetup.Show()
 		activeSetup.Focus()
@@ -258,7 +259,7 @@ func showSettings(s Settings) {
 				}
 			})
 		}}
-		w := newWindow("settings", "Zee Settings", "/", settingsWidth, settingsHeight, p)
+		w := newWindow("settings", "Zee Settings", "/", sidebarWindowWidth, sidebarWindowHeight, p)
 		var waiting bool // AppKit thread only
 		whenIdle := func(f func()) { s.WhenIdle(func() { application.InvokeSync(f) }) }
 		w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
