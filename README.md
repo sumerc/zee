@@ -88,12 +88,13 @@ xattr -dr com.apple.quarantine "/Applications/Zee.app"
 
 ### Set up Zee
 
-1. **Permissions** — Allow microphone access. For Auto-paste, click **Allow** and enable Zee in System Settings.
-2. **Microphone & Shortcut** — Choose a microphone and keep **Option + Space** or record a shortcut.
-3. **Test** — Hold the shortcut, speak, then release it. Confirm the transcript and click **Done**.
+1. **Permissions** — Allow microphone access. To use Auto-paste, click **Allow** for access to other apps and enable Zee in System Settings.
+2. **Input & shortcut** — Choose a microphone and keep **Option + Space** or record a shortcut.
+3. **Dictation test** — Hold the shortcut, speak, then release it. Confirm the transcript and click **Done**.
 
 <p align="center">
-  <a href="docs/images/setup-input.png"><img src="docs/images/setup-input.png" width="600" alt="Microphone and Shortcut in Setup with MacBook Pro Microphone and Option + Space selected"></a>
+  <a href="docs/images/setup-permissions.png"><img src="docs/images/setup-permissions.png" width="49%" alt="Microphone and Device Control and Data Access permissions side by side, with Auto-paste enabled below"></a>
+  <a href="docs/images/setup-input.png"><img src="docs/images/setup-input.png" width="49%" alt="Setup with the system default microphone and Option + Space selected"></a>
 </p>
 
 Closed Setup early? Choose **Resume Setup…** from the menu bar.
