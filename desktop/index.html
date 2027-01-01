@@ -74,6 +74,10 @@
       </div>
       <div class="row"><div class="label">Mode<span class="hint" id="mode_hint"></span></div>
         <div class="segmented" id="mode"><button data-mode="off">Off</button><button data-mode="profile">Profile</button><button data-mode="auto">Auto</button></div></div>
+      <div class="row" id="profile_row" hidden>
+        <div class="label"><label for="profile_choice-button">Profile</label><span class="hint"><span id="profile_description"></span><button class="linkbtn" id="edit_profile">Edit…</button></span></div>
+        <div class="picker" id="profile_choice"></div>
+      </div>
       <div id="mode_extra"></div>
     </div>
   </section>
@@ -244,20 +248,13 @@ function renderMode() {
     profile: "Every transcript runs through one profile.",
     auto: "The app you dictate into picks the profile."}[mode];
 
-  if (mode === "off") return $("mode_extra").replaceChildren();
-  if (mode === "profile") {
-    const pick = picker(el("div", {className: "picker"}), st.profiles.map(p => [p.name, p.name, p.description, null, null, colorOf(p)]), a,
-                        v => save({post_active: v}));
-    const p = profileByName(a);
-    const edit = el("button", {className: "linkbtn", textContent: "Edit…"});
-    edit.onclick = () => { sel = a; renderList(); renderDetail(); document.querySelector('[data-tab=profiles]').click(); };
-    const focused = $("mode_extra").querySelector(".picker > button:focus");
-    $("mode_extra").replaceChildren(el("div", {className: "row"},
-      el("div", {className: "label"}, "Profile", el("span", {className: "hint"}, p?.description || "", edit)), pick));
-    if (focused) pick.querySelector("button").focus({preventScroll: true});
-    return;
-  }
-  $("mode_extra").replaceChildren(routing());
+  $("profile_row").hidden = mode !== "profile";
+  $("mode_extra").replaceChildren(...(mode === "auto" ? [routing()] : []));
+  if (mode !== "profile") return $("profile_choice")._close?.();
+  picker($("profile_choice"), st.profiles.map(p => [p.name, p.name, p.description, null, null, colorOf(p)]), a,
+         v => save({post_active: v}));
+  $("profile_description").textContent = profileByName(a)?.description || "";
+  $("edit_profile").onclick = () => { sel = a; renderList(); renderDetail(); document.querySelector('[data-tab=profiles]').click(); };
 }
 
 // pending are profiles given an empty Routing row, before their first word.
