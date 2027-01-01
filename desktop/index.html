@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Zee Settings</title>
@@ -8,74 +8,66 @@
 </head>
 <body>
 <header>
-  <nav class="tabs">
-    <button data-tab="general" class="on">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
-      <span>General</span></button>
+  <div class="logo"><img src="/icon.png" alt="">Zee</div>
+  <nav class="tabs" aria-label="Settings">
+    <button data-tab="general" class="on" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3m4 0h9M4 17h9m4 0h3M7 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0"/></svg>General</button>
     <button data-tab="transcribe">
-      <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
-      <span>Transcribe</span></button>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4M7.5 6v12M12 3v18M16.5 7v10M21 10v4"/></svg>Transcribe</button>
     <button data-tab="post">
-      <svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>
-      <span>Post-processing</span></button>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4l2.25 6.75L19 13l-6.75 2.25L10 22l-2.25-6.75L1 13l6.75-2.25ZM19 2v6m-3-3h6"/></svg>Post-processing</button>
     <button data-tab="profiles">
-      <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
-      <span>Profiles</span></button>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 21h11a2 2 0 0 0 2-2V8M7 8h7m-7 4h4"/></svg>Profiles</button>
     <button data-tab="keys">
-      <svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M16 7l3 3M14 9l2 2"/></svg>
-      <span>API keys</span></button>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 10a5.2 5.2 0 1 1 2 2L7 21H3v-4ZM18 6.5h.1"/></svg>API keys</button>
     <button data-tab="permissions">
-      <svg viewBox="0 0 24 24"><path d="M12 2 3 6v6c0 5 6 9 9 10 3-1 9-5 9-10V6zM8 12l3 3 5-6"/></svg>
-      <i id="permissionWarning" hidden role="img" aria-label="Access needed">⚠︎</i>
-      <span>Permissions</span></button>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 3v6q0 7-8 11-8-4-8-11V5ZM9 12l2 2 4-4"/></svg>Permissions
+      <i id="permissionWarning" hidden role="img" aria-label="Access needed">⚠︎</i></button>
     <button data-tab="about">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
-      <span>About</span></button>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0M12 11v5M12 8h.01"/></svg>About</button>
   </nav>
 </header>
 <main>
   <section id="general" class="on">
-    <h2>Recording</h2>
+    <h1>General</h1>
+    <p class="lead">Set your microphone, shortcut and recording preferences.</p>
     <div class="card">
-      <div class="row"><div class="label">Microphone<span class="hint" id="device_hint"></span></div><div class="picker" id="device"></div></div>
-      <div class="row"><div class="label">Shortcut<span class="hint">Hold to record, release to transcribe.</span></div>
+      <div class="row"><div class="label"><label for="device-button">Microphone</label><span class="hint" id="device_hint"></span></div><div class="picker" id="device"></div></div>
+      <div class="row"><div class="label"><label for="hotkey-button">Shortcut</label><span class="hint">Hold to record. Release to transcribe.</span></div>
         <div class="picker" id="hotkey"></div>
         <button class="btn" id="capture" disabled>Record shortcut</button></div>
-    </div>
-    <h2>Behaviour</h2>
-    <div class="card">
-      <div class="row"><div class="label">Auto-paste<span class="hint">Paste the text into the frontmost app.</span></div>
-        <label class="switch"><input type="checkbox" id="auto_paste"><span></span></label></div>
+      <div class="row"><div class="label">Auto-paste<span class="hint">Paste into the active app.</span></div>
+        <label class="switch"><input type="checkbox" id="auto_paste" aria-label="Auto-paste"><span></span></label></div>
       <div class="row"><div class="label">Start at login<span class="hint" id="login_hint"></span></div>
-        <label class="switch"><input type="checkbox" id="auto_start"><span></span></label></div>
-    </div>
-    <h2>Advanced</h2>
-    <div class="card">
+        <label class="switch"><input type="checkbox" id="auto_start" aria-label="Start at login"><span></span></label></div>
       <div class="row"><div class="label">Save recordings
-        <span class="hint">Keeps the audio and the transcript of every recording in the logs folder on this computer. Use it to replay or benchmark your own voice. Nothing is sent anywhere, and nothing is deleted: the folder grows until you clear it.</span></div>
-        <label class="switch"><input type="checkbox" id="save_recordings"><span></span></label></div>
-      <div class="row"><div class="label">Logs
-        <span class="hint">Diagnostic logs are always on and stay on this computer. Attach them to a bug report.</span>
-        <span class="hint path" id="log_dir"></span></div>
-        <button class="btn" id="reveal_logs">Show in Finder</button></div>
+        <span class="hint">Keep audio and transcripts in Logs until you delete them.</span></div>
+        <label class="switch"><input type="checkbox" id="save_recordings" aria-label="Save recordings"><span></span></label></div>
+    </div>
+    <div class="foot logs">
+      <div>Diagnostic logs<span class="hint path" id="log_dir"></span></div>
+      <button class="linkbtn" id="reveal_logs">Show in Finder</button>
     </div>
   </section>
 
   <section id="transcribe">
-    <h2>Speech to text</h2>
+    <h1>Transcribe</h1>
+    <p class="lead">Choose how Zee turns your voice into text.</p>
     <div class="card">
-      <div class="row"><div class="label">Model<span class="hint" id="model_hint"></span></div><div class="picker" id="model"></div></div>
-      <div class="row"><div class="label">Language<span class="hint" id="language_hint"></span></div><div class="picker" id="language"></div></div>
+      <div class="row"><div class="label"><label for="model-button">Speech model</label><span class="hint" id="model_hint"></span></div><div class="picker" id="model"></div></div>
+      <div class="row"><div class="label"><label for="language-button">Language</label><span class="hint" id="language_hint"></span></div><div class="picker" id="language"></div></div>
       <div class="row"><div class="label">Vocabulary hints<span class="hint" id="hints_hint"></span></div>
-        <button class="btn" id="edit_hints">Edit hints.txt</button></div>
+        <button class="btn" id="edit_hints"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16L17 3l4 4L8 20l-5 1ZM14 6l4 4"/></svg>Edit hints</button></div>
     </div>
+    <div class="foot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 3v6q0 7-8 11-8-4-8-11V5ZM9 12l2 2 4-4"/></svg><span id="model_location"></span></div>
   </section>
 
   <section id="post">
-    <h2>Post-processing<span class="sub">An LLM rewrites each transcript with a profile before it is pasted.</span></h2>
+    <h1>Post-processing</h1>
+    <p class="lead">Choose how Zee edits a transcript before pasting it.</p>
     <div class="card">
       <div class="row engine">
-        <div class="top"><div class="label">Model<span class="hint" id="post_model_hint"></span></div>
+        <div class="top"><div class="label"><label for="post_model-button">Model</label><span class="hint" id="post_model_hint"></span></div>
           <div class="picker" id="post_model"></div><button class="icon-btn plus" id="post_new" title="New command">+</button><button class="btn primary" id="post_test" title="Run a sample sentence through this model">Test</button></div>
         <div id="cmd_extra"></div>
         <div class="cmdresult" id="post_result"></div>
@@ -87,7 +79,8 @@
   </section>
 
   <section id="profiles">
-    <h2>Profiles<span class="sub">What each profile does with the transcript.</span></h2>
+    <h1>Profiles</h1>
+    <p class="lead">Give each type of writing its own instructions.</p>
     <div class="card split">
       <div class="list">
         <div class="items" id="plist"></div>
@@ -101,13 +94,16 @@
   </section>
 
   <section id="keys">
-    <h2>API keys<span class="sub">Cloud models need a key from their provider. Keys stay on this computer, in credentials.json.</span></h2>
+    <h1>API keys</h1>
+    <p class="lead">Connect a cloud provider with an API key.</p>
     <div class="err-line" id="keys_error"></div>
     <div class="card" id="keylist"></div>
+    <div class="foot"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 3v6q0 7-8 11-8-4-8-11V5ZM9 12l2 2 4-4"/></svg>Keys stay on this computer in credentials.json.</div>
   </section>
 
   <section id="permissions">
-    <h2>Permissions<span class="sub">Manage Zee’s access in System Settings → Privacy &amp; Security.</span></h2>
+    <h1>Permissions</h1>
+    <p class="lead">Manage access to your microphone and other apps.</p>
     <div class="card permissionRows"></div>
     <p class="hint" id="guide" role="status"></p>
   </section>
@@ -116,13 +112,14 @@
     <div class="about">
       <img src="/icon.png" alt="">
       <h1>Zee</h1>
-      <div class="tagline">Push-to-talk transcription</div>
+      <p class="lead">Hold your shortcut to dictate anywhere.</p>
+      <button class="btn" id="check_update">Check for updates</button>
       <div class="ver" id="version"></div>
       <div class="path">Settings file<code id="config_path"></code></div>
     </div>
   </section>
 </main>
-<div id="toast">Saved</div>
+<div id="toast" role="status">Saved</div>
 
 <script src="/picker.js"></script>
 <script src="/permissions.js"></script>
@@ -137,23 +134,15 @@ const drafts = {}; // unsaved prompt text, by profile
 
 document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll(".tabs button, section").forEach(e => e.classList.remove("on"));
+  document.querySelector(".tabs [aria-current]")?.removeAttribute("aria-current");
+  b.setAttribute("aria-current", "page");
   b.classList.add("on");
+  document.querySelector("main").scrollTop = 0;
   $(b.dataset.tab).classList.add("on");
   if (b.dataset.tab === "permissions") access.refresh();
   else access.leave();
 });
 
-// ink is dark text on a light colour and white on a dark one.
-function ink(hex) {
-  const n = parseInt(hex.slice(1), 16), lin = v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4;
-  const L = .2126 * lin(n >> 16) + .7152 * lin(n >> 8 & 255) + .0722 * lin(n & 255);
-  return L > .28 ? "#1d1d1f" : "#fff";
-}
-const tag = (name, color) => {
-  const t = el("span", {className: color ? "tag" : "tag plain", textContent: name});
-  if (color) { t.style.setProperty("--c", color); t.style.setProperty("--ink", ink(color)); }
-  return t;
-};
 const profileByName = n => st.profiles.find(p => p.name === n);
 
 function render() {
@@ -174,12 +163,13 @@ function render() {
   $("device_hint").textContent = away ? `${st.device} is not connected. zee uses the system default until it is plugged in again.` : "";
   $("save_recordings").checked = st.save_recordings;
   $("log_dir").textContent = st.log_dir;
-  $("auto_paste").checked = st.auto_paste;
+  $("paste").checked = $("auto_paste").checked = st.auto_paste;
+  $("paste").disabled = !!st.pinned?.auto_paste;
   access.refresh();
   $("auto_start").checked = st.auto_start;
   // Only Zee.app in Applications can start at login, not a dev build.
   $("auto_start").disabled = !st.login_available;
-  $("login_hint").textContent = st.login_available ? "" : "Works for Zee.app in Applications, not for a dev build.";
+  $("login_hint").textContent = st.login_available ? "" : "Available when Zee is installed in Applications.";
 
   const prov = st.providers.find(p => p.name === st.provider) || st.providers[0];
   const curModel = st.model || prov.models[0].id;
@@ -192,13 +182,19 @@ function render() {
   picker($("language"), langs.map(l => [l.Code, l.Label]), langs.some(l => l.Code === st.language) ? st.language : langs[0].Code,
          v => save({language: v}));
 
-  keyHint($("model_hint"), prov.name, "Local models run on this computer; the others send the audio to their provider.");
+  $("language-button").disabled = langs.length === 1;
+  $("language_hint").textContent = langs.length > 1 ? "Choose the language you speak."
+    : langs[0].Code ? "This model supports " + langs[0].Label + " only." : "This model detects the language automatically.";
+  keyHint($("model_hint"), prov.name, model.detail);
+  $("model_location").textContent = prov.group === "Local"
+    ? "This model transcribes audio on your device."
+    : "Zee sends audio to " + prov.label + " for transcription.";
   // hints.txt goes to the model when it takes hints, and to post-processing
   // prompts ({{.Hints}}). With neither, editing it changes nothing.
   $("edit_hints").disabled = !prov.hints && !st.post_active;
-  $("hints_hint").textContent = prov.hints ? "Names and terms the model should spell right, one per line. Post-processing prompts get them too."
-    : st.post_active ? "This model ignores hints; post-processing prompts still get them."
-    : "This model ignores hints, and post-processing is off.";
+  $("hints_hint").textContent = prov.hints ? "Help Zee recognize names and terms, one per line."
+    : st.post_active ? "Only post-processing uses these hints."
+    : "This model ignores hints. Post-processing is off.";
   lockPins();
   keyHint($("post_model_hint"), st.post_provider, "");
   picker($("post_model"), postItems(st),
@@ -227,7 +223,7 @@ let lastProfile = null; // the profile Profile mode goes back to
 
 function renderList() {
   $("plist").replaceChildren(...st.profiles.map(p => {
-    const it = el("div", {className: "item" + (p.name === sel ? " on" : "")}, ...dotted(el("span", {className: "name", textContent: p.name}), colorOf(p)));
+    const it = el("button", {title: p.name, className: "item" + (p.name === sel ? " on" : "")}, ...dotted(el("span", {className: "name", textContent: p.name}), colorOf(p)));
     it.onclick = () => { sel = p.name; renderList(); renderDetail(); };
     return it;
   }));
@@ -393,7 +389,6 @@ function testView(r) {
 // model as chosen, or the command as typed.
 function renderEngine() {
   const cur = !newCmd && st.post_provider === "command" ? st.commands.find(c => c.name === st.post_model) : null;
-  $("post").classList.toggle("has-cmd", newCmd || !!cur);
   let box = null;
   const key = () => box ? "cmd\u0000" + box.value : "model\u0000" + st.post_provider + "\u0000" + st.post_model;
   const res = $("post_result");
@@ -494,6 +489,7 @@ function renderKeys() {
   $("keylist").replaceChildren(...st.keys.map(k => {
     const input = el("input", {type: "password", spellcheck: false, autocomplete: "off", disabled: !!st.keys_error,
       placeholder: k.set ? (k.hint || "••••••••••••••••") : `Paste your ${k.label} key`});
+    input.setAttribute("aria-label", k.label + " API key");
     const act = el("button", {className: "act"});
     // The eye fetches the saved key only when clicked, and shows it in the
     // field; editing it there and saving replaces it.
@@ -684,7 +680,13 @@ $("edit_hints").onclick = async () => {
 };
 // The file manager's own name: Finder, Explorer, or Files.
 $("reveal_logs").textContent = /Mac/.test(navigator.platform) ? "Show in Finder" : /Win/.test(navigator.platform) ? "Show in Explorer" : "Open folder";
-$("auto_paste").onchange = e => save({auto_paste: e.target.checked});
+$("check_update").onclick = async () => {
+  try {
+    const r = await fetch("/api/check-update", {method: "POST"});
+    if (!r.ok) throw new Error();
+  } catch { toast("Could not open the updater."); }
+};
+$("paste").onchange = $("auto_paste").onchange = e => save({auto_paste: e.target.checked});
 $("auto_start").onchange = e => save({auto_start: e.target.checked});
 
 window.refreshSettings = () => {

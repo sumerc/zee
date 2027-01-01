@@ -160,6 +160,11 @@ func newWindow(name, title, url string, width, height int, p *page) *application
 	})
 }
 
+const (
+	settingsWidth  = 900
+	settingsHeight = 560
+)
+
 var setupID uint64 // Setup runs serially on the engine goroutine
 
 // Setup is the only regular window. Destroy it on close so a resumed
@@ -201,7 +206,7 @@ func showSetup(repair, test bool, quit <-chan struct{}, handle func(setup.Action
 	}}
 	application.InvokeSync(func() {
 		C.zeeSetupPolicy(1)
-		activeSetup = newWindow(name, title, url, 760, 620, p)
+		activeSetup = newWindow(name, title, url, settingsWidth, settingsHeight, p)
 		activeSetup.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) { end() })
 		activeSetup.Show()
 		activeSetup.Focus()
@@ -253,7 +258,7 @@ func showSettings(s Settings) {
 				}
 			})
 		}}
-		w := newWindow("settings", "Zee Settings", "/", 760, 760, p)
+		w := newWindow("settings", "Zee Settings", "/", settingsWidth, settingsHeight, p)
 		var waiting bool // AppKit thread only
 		whenIdle := func(f func()) { s.WhenIdle(func() { application.InvokeSync(f) }) }
 		w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
@@ -320,7 +325,7 @@ func showUpdate(action func(string) settings.UpdateState) {
 				}
 			})
 		}
-		w := newWindow("update", "Zee Update", "/update.html", 360, 160, &page{update: action, hideUpdate: hide})
+		w := newWindow("update", "Zee Update", "/update.html", 500, 360, &page{update: action, hideUpdate: hide})
 		w.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { e.Cancel(); hide() })
 		w.Show()
 		w.Focus()

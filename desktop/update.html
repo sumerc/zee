@@ -6,40 +6,38 @@
 <script type="module" src="/wails/runtime.js"></script>
 <link rel="stylesheet" href="/settings.css">
 <style>
-header { height:32px; align-items:center; justify-content:flex-end; padding:0 16px; font-size:11px; color:var(--muted) }
-header button.linkbtn { --wails-draggable: no-drag; font-size:12px; padding:5px 0; margin-left:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
-main { padding:0 20px 4px; display:flex; gap:15px; align-items:center }
-.mark { width:56px; flex:none; position:relative }
-img { display:block; width:100% }
-.mark.ready::after { content:"✓"; position:absolute; bottom:0; right:0; text-align:center; width:18px; line-height:18px; font-size:12px; font-weight:700; color:white; background:#248a3d; border-radius:50%; border:2px solid var(--card) }
-.summary { flex:1; min-width:0 }
-h1 { margin:0; font-size:17px; letter-spacing:-.3px; line-height:1.25; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
-p { color:var(--text); opacity:.7; margin:4px 0 0; font-variant-numeric:tabular-nums; line-height:1.3; overflow-wrap:anywhere; max-height:44px; overflow:auto; -webkit-user-select:text }
-p:empty { display:none }
+/* Updates can open directly from the tray, independently of Settings. */
+body { display: flex; flex-direction: column; padding: 0 28px 28px; }
+.tools { --wails-draggable: drag; display: flex; justify-content: flex-end; align-items: center; gap: 12px; min-height: 54px; padding-left: 76px; font-size: 12px; color: var(--muted); }
+.tools button { --wails-draggable: no-drag; margin: 0; }
+main { padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; flex: 1; text-align: center; }
+.mark { width: 82px; position: relative; }
+img { display: block; width: 100%; }
+.mark.ready::after { content: "✓"; position: absolute; bottom: 0; right: 0; width: 23px; line-height: 23px; font-size: 14px; font-weight: 700; color: white; background: var(--action); border-radius: 50%; border: 2px solid var(--card); }
+.summary { --wails-draggable: no-drag; width: 100%; overflow-wrap: anywhere; }
+h1 { font-size: 31px; }
+.lead { font-variant-numeric: tabular-nums; max-height: 66px; overflow: auto; -webkit-user-select: text; margin-bottom: 0; }
+p:empty { display: none; }
 #transfer { margin-top:9px }
 .track { height:5px; border-radius:4px; background:var(--line); overflow:hidden }
 #fill { height:100%; border-radius:4px; background:var(--accent); transition:width .2s linear }
 #fill.busy { width:34%; animation:slide 1.4s ease-in-out infinite alternate }
 @keyframes slide { from {transform:translateX(0)} to {transform:translateX(195%)} }
 .transfer-detail { display:flex; justify-content:space-between; font-size:11.5px; font-variant-numeric:tabular-nums; margin-top:5px; color:var(--muted) }
-footer { height:50px; padding:6px 18px 16px; display:flex; justify-content:flex-end; gap:9px; align-items:center }
-.btn { padding:5px 14px; min-height:28px; min-width:72px }
-.btn:hover { filter:brightness(.93); box-shadow:var(--shadow) }
-.btn:active { opacity:.75 }
-@media (prefers-reduced-motion:reduce) { * {animation:none !important; transition:none !important} }
+footer { display: flex; justify-content: center; gap: 10px; margin-top: 20px; }
 </style>
 </head>
 <body>
-<header>
+<div class="tools">
   <span id="preview"></span>
   <button id="discard" class="linkbtn" hidden>Discard…</button>
   <button id="restage" class="linkbtn" hidden></button>
   <button id="newer" class="linkbtn" hidden>Check for Newer</button>
-</header>
+</div>
 <main>
   <div class="mark" id="mark"><img src="/icon.png" alt=""></div>
   <div class="summary">
-    <div role="status"><h1 id="title">Checking for updates…</h1><p id="body"></p></div>
+    <div role="status"><h1 id="title">Checking for updates…</h1><p class="lead" id="body"></p></div>
     <div id="transfer" hidden>
       <div class="track" id="track" role="progressbar" aria-label="Update progress"><div id="fill"></div></div>
       <div class="transfer-detail"><span id="amount"></span><span id="percent"></span></div>

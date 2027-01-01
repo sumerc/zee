@@ -3,12 +3,14 @@
 // Both pages use the same controls. Only Setup has a draft and a Continue button.
 document.querySelector(".permissionRows").innerHTML = `
     <div class="row">
-      <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>
       <div class="label">Microphone<span class="hint">Record your voice when you start dictating.</span></div>
       <button class="btn primary" id="mic" disabled>Allow</button>
     </div>
+    <div class="row">
+      <div class="label">Auto-paste<span class="hint">Paste the transcript into the active app.</span></div>
+      <label class="switch"><input type="checkbox" id="paste" aria-label="Auto-paste" checked disabled><span></span></label>
+    </div>
     <div class="row" id="axRow">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="4" r="2"/><path d="M4 8l8 2 8-2M12 10v4m-5 7 5-7 5 7"/></svg>
       <div class="label"><span id="axTitle">Accessibility</span><span class="hint">Paste transcripts into other apps.</span></div>
       <button class="btn primary" id="ax" disabled>Allow</button>
     </div>`;
@@ -60,8 +62,8 @@ function settingsPermissions(getState, report) {
       if (current !== revision) return;
       if (access.Accessibility || !st.auto_paste) dismiss();
       const hint = st.pinned?.auto_paste ? "Auto-paste is set by -autopaste for this run."
-        : !st.auto_paste ? "Auto-paste is off. You can turn it on in General."
-        : !access.Accessibility ? "Allow access to paste automatically, or turn off Auto-paste in General." : "";
+        : !st.auto_paste ? "Auto-paste is off. Copy the last transcript from the menu bar."
+        : !access.Accessibility ? "Allow access to paste automatically, or turn off Auto-paste." : "";
       $("permissionWarning").hidden = renderPermissions(access, st.accessibility_pane,
         st.auto_paste, false, guide, st.app_bundle ? "Zee" : "", hint);
     } catch (err) {
