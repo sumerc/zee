@@ -16,6 +16,7 @@ function open() {
       children: [], labels: [], dataset: {}, style: {setProperty() {}},
       classList: {add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c)},
       append(...items) { this.children.push(...items); },
+      appendChild(item) { this.append(item); return item; },
       contains(item) { return this === item || this.children.some(c => c.contains?.(item)); },
       replaceChildren(...items) {
         if (this.contains(document.activeElement)) document.activeElement = null;
@@ -25,7 +26,7 @@ function open() {
       querySelector(selector) {
         return this.children.find(c => c.classList?.contains(selector.slice(1)));
       },
-      setAttribute() {}
+      setAttribute() {}, removeEventListener() {}
     };
   }
   const get = id => controls[id] ??= element();
@@ -60,4 +61,17 @@ test("delete confirmation survives a refresh but never follows another profile",
   assert.deepEqual(changes, []);
   del.onclick();
   assert.deepEqual(changes, [{delete: "B"}]);
+});
+
+test("a refreshed picker retains focus without stealing it from another control", () => {
+  const {run, get, document} = open();
+  const draw = id => run(`picker($("${id}"), [["en","English"]], "en", () => {})`);
+  draw("language");
+  const old = get("language").children[0];
+  old.focus();
+  draw("device");
+  assert.equal(document.activeElement, old);
+  draw("language");
+  assert.notEqual(get("language").children[0], old);
+  assert.equal(document.activeElement, get("language").children[0]);
 });
