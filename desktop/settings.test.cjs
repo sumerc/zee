@@ -45,6 +45,41 @@ function open() {
   return {run, get, document, changes};
 }
 
+test("both model menus and their buttons show the provider, regardless of model name", () => {
+  const {run, get} = open();
+  const {picker, modelID, speechItems, postItems} = run("({picker, modelID, speechItems, postItems})");
+  for (const [id, provider, model, group, mark] of [
+    ["model", "whisper", "whisper", "Local", "openai"],
+    ["model", "parakeet", "110m", "Local", "nvidia"],
+    ["model", "tinyasr", "tinyasr", "Local", "telegram"],
+    ["model", "groq", "whisper-large-v3-turbo", "Groq", "groq"],
+    ["model", "openai", "gpt-4o-transcribe", "OpenAI", "openai"],
+    ["model", "deepgram", "nova-3", "Deepgram", "deepgram"],
+    ["model", "elevenlabs", "scribe_v2", "ElevenLabs", "elevenlabs"],
+    ["model", "mistral", "voxtral", "Mistral", "mistral"],
+    ["post_model", "local", "gemma-4-e2b", "Local", "google"],
+    ["post_model", "groq", "openai/gpt-oss-120b", "Groq", "groq"],
+    ["post_model", "openai", "gpt-6-luna", "OpenAI", "openai"],
+    ["post_model", "command", "openai", "Command", null],
+  ]) {
+    const box = get(id);
+    box.id = id;
+    const items = id === "model"
+      ? speechItems({providers:[{name:provider, group, models:[{id:model, label:model}]}]})
+      : postItems({post_choices:[{Provider:provider, Model:model, Group:group}]});
+    picker(box, items, modelID(provider, model), () => {});
+    const [button, menu] = box.children;
+    assert.equal(menu.children[0].textContent, group);
+    for (const label of [button, menu.children.at(-1).children[0]]) {
+      const icon = label.children.find(c => c.src);
+      assert.equal(icon?.src, mark ? "/" + mark + ".svg" : undefined);
+      if (mark) assert.equal(icon.alt, "");
+      const prefix = label === button && !(id === "model" && group === "Local") ? group + " · " : "";
+      assert.equal(label.children.map(c => typeof c === "string" ? c : c.textContent).join(""), prefix + model);
+    }
+  }
+});
+
 test("delete confirmation survives a refresh but never follows another profile", () => {
   const {run, get, changes, document} = open();
   run('st = {profiles: [{name:"A"}, {name:"B"}], colors:["blue"]}; sel = "A"; renderList(); renderDetail()');

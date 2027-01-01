@@ -67,11 +67,11 @@ header::before, header::after {
   -webkit-mask-image: var(--fade); mask-image: var(--fade);
 }
 header::before {
-  left: -17px; top: -18px; transform: rotate(180deg); opacity: .17;
+  left: -17px; top: -18px; transform: rotate(180deg); opacity: .22;
   --fade: linear-gradient(145deg, transparent 34%, #0002 48%, #000 87%);
 }
 header::after {
-  right: -17px; bottom: -18px; opacity: .24;
+  right: -17px; bottom: -18px; opacity: .30;
   --fade: linear-gradient(145deg, transparent 23%, #0003 40%, #000 84%);
 }
 .logo, h1 { font: 500 35px/1.18 Georgia, "Times New Roman", serif; letter-spacing: -.036em; margin: 0 3px; }
@@ -110,7 +110,12 @@ section > .foot svg { color: var(--accent); width: 17px; height: 17px; }
 #general .row, #keylist .row { min-height: 69px; padding: 8px 0; }
 #edit_hints, .permissionRows .good, #checks.good { color: var(--accent); }
 #edit_hints svg { width: 15px; height: 15px; }
-.permissionRows .good { background: none; border-color: transparent; }
+.permissionRows { display: flex; flex-wrap: wrap; gap: 14px; }
+.permissionRows .grant { flex: 1; padding: 18px; display: flex; flex-direction: column; align-items: start; }
+.grant .label { font-weight: 560; }
+.grant .hint { flex: 1; margin-bottom: 18px; }
+.permissionRows .good { background: none; border-color: transparent; margin-left: -12px; }
+.permissionRows .row { flex-basis: 100%; padding-inline: 18px; }
 #guide { margin: 10px 3px 0; line-height: 1.6; }
 
 .shortcut-prompt {

@@ -39,6 +39,19 @@ const microphoneItems = st => [["", "System default", "Follows the input chosen 
 
 // Settings downloads from the menu and only switches to installed models.
 const modelID = (provider, model) => provider + "\u0000" + model;
+// Cloud marks identify the service that receives the request, even when
+// another company made the model. Local marks identify the publisher.
+function modelMark(id) {
+  const [provider, model] = id.split("\u0000");
+  switch (provider) {
+    case "whisper": return "openai";
+    case "parakeet": return "nvidia";
+    case "tinyasr": return "telegram";
+    case "local": return model === "gemma-4-e2b" ? "google" : "";
+    case "openai": case "groq": case "deepgram": case "mistral": case "elevenlabs": return provider;
+    default: return "";
+  }
+}
 const keyNote = (st, provider, note) => st.keys?.some(k => k.provider === provider && !k.set)
   ? [note, "No API key"].filter(Boolean).join(" · ") : note;
 const speechItems = st => st.providers.flatMap(p => p.models.map(m => [
@@ -75,11 +88,11 @@ function picker(box, items, value, pick, opts = {}) {
     const [id, name, , group, , color] = item;
     const local = box.id === "model" && group === "Local";
     const prefix = dot(color);
-    if (local) {
-      const engine = id.split("\u0000")[0];
-      const mark = engine === "whisper" ? "openai" : engine === "parakeet" ? "nvidia" : "";
+    if (box.id === "model" || box.id === "post_model") {
+      const mark = modelMark(id);
       if (mark) prefix.push(el("img", {src: "/" + mark + ".svg", alt: ""}));
-    } else if (selected && group) {
+    }
+    if (selected && group && !local) {
       prefix.push(el("span", {className: "grp", textContent: group + " · "}));
     }
     return [...prefix, name];

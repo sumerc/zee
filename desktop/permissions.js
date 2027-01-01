@@ -2,17 +2,19 @@
 
 // Both pages use the same controls. Only Setup has a draft and a Continue button.
 document.querySelector(".permissionRows").innerHTML = `
-    <div class="row">
-      <div class="label">Microphone<span class="hint">Record your voice when you start dictating.</span></div>
-      <button class="btn primary" id="mic" disabled>Allow</button>
+    <div class="card grant">
+      <div class="label" id="micTitle">Microphone</div>
+      <span class="hint">Record your voice while you dictate.</span>
+      <button class="btn primary" id="mic" aria-labelledby="micTitle mic" disabled>Allow</button>
     </div>
-    <div class="row">
+    <div class="card grant" id="axRow">
+      <div class="label" id="axTitle">Accessibility</div>
+      <span class="hint">Let Zee paste text into other apps.</span>
+      <button class="btn primary" id="ax" aria-labelledby="axTitle ax" disabled>Allow</button>
+    </div>
+    <div class="card row">
       <div class="label">Auto-paste<span class="hint">Paste the transcript into the active app.</span></div>
       <label class="switch"><input type="checkbox" id="paste" aria-label="Auto-paste" checked disabled><span></span></label>
-    </div>
-    <div class="row" id="axRow">
-      <div class="label"><span id="axTitle">Accessibility</span><span class="hint">Paste transcripts into other apps.</span></div>
-      <button class="btn primary" id="ax" disabled>Allow</button>
     </div>`;
 
 function renderPermissions(progress, pane, paste, busy, showGuide, appName, fallback) {
