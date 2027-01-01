@@ -224,7 +224,12 @@ let lastProfile = null; // the profile Profile mode goes back to
 function renderList() {
   $("plist").replaceChildren(...st.profiles.map(p => {
     const it = el("button", {title: p.name, className: "item" + (p.name === sel ? " on" : "")}, ...dotted(el("span", {className: "name", textContent: p.name}), colorOf(p)));
-    it.onclick = () => { sel = p.name; renderList(); renderDetail(); };
+    it.onclick = () => {
+      sel = p.name;
+      $("plist").querySelector(".on")?.classList.remove("on");
+      it.classList.add("on");
+      renderDetail();
+    };
     return it;
   }));
   $("p_del").disabled = !sel;
