@@ -323,6 +323,7 @@ document.querySelectorAll("#mode button").forEach(b => b.onclick = () => {
 });
 
 function renderDetail() {
+  $("p_del")._reset?.();
   const p = profileByName(sel);
   if (!p) { $("pdetail").replaceChildren(el("div", {className: "hint", textContent: "No profiles. Press + to add one."})); return; }
 
