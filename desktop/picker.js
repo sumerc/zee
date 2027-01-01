@@ -135,7 +135,9 @@ function picker(box, items, value, pick, opts = {}) {
   };
   btn.onblur = () => setTimeout(() => { if (!box.contains(document.activeElement)) close(); }, 150);
   menu.onmousedown = e => e.preventDefault(); // keeps focus on the button, so blur does not close it first
+  const focused = box.contains(document.activeElement);
   box.replaceChildren(btn, menu);
+  if (focused) btn.focus({preventScroll: true});
   // An associated label alone would hide the current value from VoiceOver.
   const field = btn.labels[0];
   if (field) btn.setAttribute("aria-label", field.textContent + ": " + btn.textContent);
