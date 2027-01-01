@@ -75,3 +75,12 @@ test("a refreshed picker retains focus without stealing it from another control"
   assert.notEqual(get("language").children[0], old);
   assert.equal(document.activeElement, get("language").children[0]);
 });
+
+test("changing the post-processing profile keeps its picker focused", () => {
+  const {run, get, document} = open();
+  run('st = {post_active:"A", profiles:[{name:"A"}, {name:"B", description:"Second"}], colors:["blue"]}; renderMode()');
+  get("profile_choice").children[0].focus();
+  run('st.post_active = "B"; renderMode()');
+  assert.equal(get("profile_description").textContent, "Second");
+  assert.equal(document.activeElement, get("profile_choice").children[0]);
+});
