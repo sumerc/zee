@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## v0.7.1
+
+- Settings and Setup now use a sidebar. Both windows and the updater share
+  the new Ivory design. The recording overlay stays the same.
+- **Settings → Transcribe** shows whether audio stays on your Mac or goes
+  to a cloud provider.
+- Turn Auto-paste on or off in **Settings → Permissions** or **General**.
+- Check for updates from **Settings → About** or the menu bar.
+- Switching profiles cancels a pending deletion. Keyboard focus stays on
+  the profile or picker when you change a selection.
+
 ## v0.7.0
 
 - Dictate in English or Turkish offline with **TinyASR**. Download it in
