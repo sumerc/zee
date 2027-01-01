@@ -329,10 +329,11 @@ func TestStreamFailureAutoSavesSample(t *testing.T) {
 
 // --- Clipboard tests ---
 
-func TestPaste(t *testing.T) {
+func TestCopyTranscript(t *testing.T) {
 	const text = "hello world"
 	t.Setenv("ZEE_FAKE_TEXT", text)
-	seedClipboard(t)
+	// An empty clipboard schedules no restore, even if the process exits slowly.
+	seedClipboard(t, "")
 	logDir := runZee(t, cmds("KEYDOWN", "KEYUP", "WAIT", "QUIT"), "-test", "data/short.wav")
 	if !strings.Contains(requireTranscription(t, logDir), text) {
 		t.Fatal("missing simulated transcript")
@@ -340,7 +341,7 @@ func TestPaste(t *testing.T) {
 	requireClipboard(t, text)
 }
 
-func seedClipboard(t *testing.T) string {
+func seedClipboard(t *testing.T, initial string) {
 	t.Helper()
 	// Exercise copy and restore even on runners without Accessibility.
 	// Never send Cmd+V to the developer's focused app.
@@ -349,12 +350,10 @@ func seedClipboard(t *testing.T) string {
 	if err != nil {
 		t.Skip("clipboard not available")
 	}
-	sentinel := fmt.Sprintf("zee-test-sentinel-%d", time.Now().UnixNano())
-	if err := clipboard.Copy(sentinel); err != nil {
+	if err := clipboard.Copy(initial); err != nil {
 		t.Skip("clipboard not available")
 	}
 	t.Cleanup(func() { clipboard.Copy(prev) })
-	return sentinel
 }
 
 func requireClipboard(t *testing.T, want string) {
@@ -370,7 +369,8 @@ func requireClipboard(t *testing.T, want string) {
 
 func TestClipboardRestore(t *testing.T) {
 	t.Setenv("ZEE_FAKE_TEXT", "hello world")
-	sentinel := seedClipboard(t)
+	const sentinel = "before dictation"
+	seedClipboard(t, sentinel)
 	logDir := runZee(t, cmds("KEYDOWN", "KEYUP", "WAIT", "SLEEP 1200", "QUIT"), "-test", "data/short.wav")
 	if !strings.Contains(readLog(t, logDir, "diagnostics_log.txt"), "paste_copy_ms") {
 		t.Fatal("no clipboard copy before restore")
@@ -426,7 +426,8 @@ func TestFakeTranscriberError(t *testing.T) {
 }
 
 func TestClipboardRestoreOnError(t *testing.T) {
-	sentinel := seedClipboard(t)
+	const sentinel = "before dictation"
+	seedClipboard(t, sentinel)
 	_ = runZeeOpts(t, cmds("KEYDOWN", "KEYUP", "WAIT", "SLEEP 1200", "QUIT"),
 		runOpts{env: []string{"ZEE_FAKE_TEXT=test", "ZEE_FAKE_ERROR=1", "GROQ_API_KEY=", "DEEPGRAM_API_KEY="}},
 		"-test", "data/short.wav")

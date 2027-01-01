@@ -37,8 +37,7 @@ func NewGroq(apiKey string) *Groq {
 	apiURL := "https://api.groq.com/openai/v1/audio/transcriptions"
 	return &Groq{
 		baseTranscriber: baseTranscriber{
-			// Removing a key rebuilds the active provider. Don't contact Groq then.
-			client: newTracedClient(apiURL, apiKey != ""),
+			client: NewTracedClient(apiURL),
 			apiURL: apiURL,
 			model:  ModelWhisperV3Turbo,
 		},

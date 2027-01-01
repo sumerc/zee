@@ -16,10 +16,6 @@ type TracedClient struct {
 }
 
 func NewTracedClient(apiURL string) *TracedClient {
-	return newTracedClient(apiURL, true)
-}
-
-func newTracedClient(apiURL string, warm bool) *TracedClient {
 	warmURL := "/"
 	if u, err := url.Parse(apiURL); err == nil {
 		warmURL = u.Scheme + "://" + u.Host + "/"
@@ -47,9 +43,7 @@ func newTracedClient(apiURL string, warm bool) *TracedClient {
 		},
 		warmURL: warmURL,
 	}
-	if warm {
-		go tc.Warm()
-	}
+	go tc.Warm()
 	return tc
 }
 
