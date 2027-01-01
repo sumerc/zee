@@ -29,7 +29,7 @@ import (
 	"zee/transcriber"
 )
 
-//go:embed index.html icon.png tile.svg nvidia.svg openai.svg settings.css picker.js permissions.js setup.html setup.js update.html
+//go:embed index.html icon.png *.svg settings.css picker.js permissions.js setup.html setup.js update.html
 var assets embed.FS
 
 // Settings connects the page to the live engine. Changes and shortcut

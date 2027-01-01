@@ -240,11 +240,17 @@ Silero VAD — voice activity detection
 https://github.com/snakers4/silero-vad
 MIT License (see Silero-LICENSE in the app resources)
 
-Lobe Icons — NVIDIA and OpenAI marks in the speech model menu
-https://github.com/lobehub/lobe-icons
+Provider logos in the speech and post-processing model menus are trademarks
+of their respective owners. Zee is not affiliated with, sponsored by, or
+endorsed by these providers.
 
-The NVIDIA and OpenAI logos are trademarks of their respective owners.
-Zee is not affiliated with, sponsored by, or endorsed by NVIDIA or OpenAI.
+Simple Icons — Deepgram and Telegram
+https://github.com/simple-icons/simple-icons
+CC0 1.0 Universal
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Lobe Icons — ElevenLabs, Google, Groq, Mistral, NVIDIA and OpenAI
+https://github.com/lobehub/lobe-icons
 
 MIT License
 

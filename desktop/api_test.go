@@ -347,7 +347,8 @@ func TestCleanupPickerLabel(t *testing.T) {
 
 func TestSettingsAssets(t *testing.T) {
 	h := (&page{}).api()
-	for _, path := range []string{"/", "/nvidia.svg", "/openai.svg"} {
+	for _, path := range []string{"/", "/nvidia.svg", "/openai.svg", "/telegram.svg", "/google.svg",
+		"/deepgram.svg", "/elevenlabs.svg", "/groq.svg", "/mistral.svg"} {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
