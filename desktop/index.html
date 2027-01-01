@@ -251,8 +251,11 @@ function renderMode() {
     const p = profileByName(a);
     const edit = el("button", {className: "linkbtn", textContent: "Edit…"});
     edit.onclick = () => { sel = a; renderList(); renderDetail(); document.querySelector('[data-tab=profiles]').click(); };
-    return $("mode_extra").replaceChildren(el("div", {className: "row"},
+    const focused = $("mode_extra").querySelector(".picker > button:focus");
+    $("mode_extra").replaceChildren(el("div", {className: "row"},
       el("div", {className: "label"}, "Profile", el("span", {className: "hint"}, p?.description || "", edit)), pick));
+    if (focused) pick.querySelector("button").focus({preventScroll: true});
+    return;
   }
   $("mode_extra").replaceChildren(routing());
 }
