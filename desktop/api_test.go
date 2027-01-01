@@ -345,6 +345,17 @@ func TestCleanupPickerLabel(t *testing.T) {
 	t.Fatal("missing local model in Settings")
 }
 
+func TestSettingsAssets(t *testing.T) {
+	h := (&page{}).api()
+	for _, path := range []string{"/", "/nvidia.svg", "/openai.svg"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK || rec.Body.Len() == 0 {
+			t.Fatalf("missing %s", path)
+		}
+	}
+}
+
 func TestSettingsCheckUpdate(t *testing.T) {
 	calls := 0
 	for name, p := range map[string]*page{
